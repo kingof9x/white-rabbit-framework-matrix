@@ -68,6 +68,11 @@ pub trait PortSystem: Send + Sync {
     fn list(&self) -> Vec<PortInfo>;
     /// Opens the named port (e.g. "COM4"). Fails if it is gone or another program already has it open.
     fn open(&self, name: &str) -> io::Result<Box<dyn Port>>;
+    /// One line per Framework USB device with Windows' status for it, for the diagnostics when a panel
+    /// goes missing (see `winports::device_report`). Empty where there is no such report (the tests).
+    fn device_report(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What is known about one open port. Locked for a whole frame, so commands from two users never mix.
@@ -180,6 +185,11 @@ impl Hub {
     /// Every serial port the system has now (passes straight through to the `PortSystem`).
     pub fn list(&self) -> Vec<PortInfo> {
         self.system.list()
+    }
+
+    /// Windows' status for each Framework USB device (passes straight through to the `PortSystem`).
+    pub fn device_report(&self) -> Vec<String> {
+        self.system.device_report()
     }
 
     /// A handle onto the port, opening it if no one has it open (or its handle broke).

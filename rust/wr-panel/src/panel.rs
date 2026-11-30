@@ -207,8 +207,12 @@ impl Panels {
         };
         let name = find_panel_port(&list, &pins, sides[side].location.as_deref(), side, &taken)
             .ok_or_else(|| "no free LED panel found".to_string())?;
-        let port = self.hub.open(&name).map_err(|e| e.to_string())?;
-        port.lock().write(&protocol::animate(animate)).map_err(|e| e.to_string())?;
+        // The two ways this can fail tell different stories: Windows refusing to open the port (gone,
+        // or still held), or the port opening but the panel not taking a command (stuck panel).
+        let port = self.hub.open(&name).map_err(|e| format!("couldn't open {name}: {e}"))?;
+        port.lock()
+            .write(&protocol::animate(animate))
+            .map_err(|e| format!("{name} opened but the panel didn't take a command: {e}"))?;
         // The USB position is remembered for finding this panel again; a port without one (not USB, or
         // Windows didn't say) remembers its port name instead, which `find_panel_port` also accepts.
         let location = list
@@ -272,6 +276,48 @@ impl Panels {
             .collect();
         let names = if names.is_empty() { "none".to_string() } else { names.join(", ") };
         format!("{first}. LED panels Windows lists: {names}")
+    }
+
+    /// Windows' status for every Framework USB device, one log line each, after a panel went missing:
+    /// shows whether Windows flags the panel with a problem code, and which other modules are there.
+    fn log_devices(&self) {
+        for line in self.hub.device_report() {
+            info!("  Windows device: {line}");
+        }
+    }
+
+    /// A text report on both panels for "Save diagnostics": which port each side draws on (or why it
+    /// has none), Windows' status for every Framework USB device, and every serial port Windows lists.
+    pub fn diagnostics(&self) -> String {
+        let mut out = String::new();
+        let names = self.port_names();
+        for (side, name) in names.iter().enumerate() {
+            let line = match name {
+                Some(port) => format!("The {} panel is connected on {port}.", side_name(side)),
+                None => format!("The {} panel is missing: {}", side_name(side), self.missing_detail(side)),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out.push_str("\nWindows' status for Framework USB devices:\n");
+        let devices = self.hub.device_report();
+        if devices.is_empty() {
+            out.push_str("  (none found)\n");
+        }
+        for line in devices {
+            out.push_str(&format!("  {line}\n"));
+        }
+        out.push_str("\nSerial ports Windows lists:\n");
+        for p in self.hub.list() {
+            out.push_str(&format!(
+                "  {} at {}, {}{}\n",
+                p.device,
+                p.location.as_deref().unwrap_or("?"),
+                p.description,
+                if is_led_matrix_port(&p) { " (LED panel)" } else { "" }
+            ));
+        }
+        out
     }
 
     /// Lets go of this side's port (it stays open while the window or the other side uses it).
@@ -395,6 +441,7 @@ impl Panel {
                 let since = *self.missing_since.get_or_insert(now);
                 if !self.warned_missing {
                     warn!("No {} panel yet: {e}. {}", side_name(self.side), self.panels.missing_detail(self.side));
+                    self.panels.log_devices();
                     self.warned_missing = true;
                 } else if now.duration_since(since) >= report_after(self.reports) {
                     self.reports += 1;
@@ -404,6 +451,7 @@ impl Panel {
                         for_log(now.duration_since(since)),
                         self.panels.missing_detail(self.side)
                     );
+                    self.panels.log_devices();
                 }
                 false
             }
@@ -670,6 +718,20 @@ mod tests {
         assert!(left.connect(true));
         assert_eq!(panels.port_names()[0], some("COM6"));
         assert_eq!(left.missing_since, None);
+    }
+
+    /// Proves the diagnostics report names each side's port, or why it is missing, and lists the ports.
+    #[test]
+    fn diagnostics_report_both_sides() {
+        let (fake, panels, mut left, mut right) = setup();
+        assert!(left.connect(true) && right.connect(true));
+        fake.fail_writes.lock().unwrap().push("COM4".into());
+        left.handle(Item::Frame(Grid::new(), None));
+        let report = panels.diagnostics();
+        assert!(report.contains("The left panel is missing: Windows still lists the panel"), "{report}");
+        assert!(report.contains("The right panel is connected on COM5."), "{report}");
+        assert!(report.contains("COM4 at 1-3.2:x.0"), "{report}");
+        assert!(report.contains("(LED panel)"), "{report}");
     }
 
     /// Proves the "Still no ... panel" lines come at 1, 5, 15, 30 minutes and then hourly, and the times
