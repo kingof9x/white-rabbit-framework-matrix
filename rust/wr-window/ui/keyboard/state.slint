@@ -197,7 +197,9 @@ export global Kb {
     callback key-app-edited(string);
     callback key-app-browse();
     // White Rabbit's own .exe (for "Open an app": the "This app" button), "" if unknown.
-    in property <string> this-app-path;
+    // "Pick from your apps" for Open an app keys and combos: names, and the path behind each (index 0 is the prompt)
+    in property <[string]> app-choices: ["Pick from your apps…"];
+    pure callback app-choice-path(int) -> string;
     callback keys-reset();
 
     // Macropad corner combos

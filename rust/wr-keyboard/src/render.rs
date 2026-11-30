@@ -286,6 +286,11 @@ pub fn draw(scene: &Scene, keys: &[PlacedKey], colors: &[Rgb], shell: &Shell, wi
             line(&k.def.top, cy - fs * 0.6, fs * 0.78, faded);
             let fit = lw / (main.chars().count().max(1) as f32 * 0.62);
             line(main, cy + fs * 0.55, fs.min(fit), legend);
+        } else if !k.def.top.is_empty() {
+            // A short key (the top row) with two names, such as F12 over Frmwk: two small lines
+            let fit = |t: &str| lw / (t.chars().count().max(1) as f32 * 0.62);
+            line(&k.def.top, cy - fs * 0.16, (fs * 0.55).min(fit(&k.def.top)), legend);
+            line(main, cy + fs * 0.42, (fs * 0.6).min(fit(main)), legend);
         } else {
             let size = if h < fs * 2.0 {
                 fs * 0.72

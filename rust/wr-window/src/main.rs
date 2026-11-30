@@ -361,6 +361,25 @@ pub fn shoot_action(ui: &AppWindow, _ctx: &Rc<app::Ctx>, action: &str) {
         "math-graph" => ui.global::<MathPage>().invoke_show_graph(),
         // kb-check-firmware: the keyboard Firmware page's Check for updates (sample answer with --demo)
         "kb-check-firmware" => ui.global::<crate::Kb>().invoke_check_firmware(),
+        // kb-click:X:Y:KIND clicks the keyboard picture at X, Y (fractions of its width) and, on the
+        // Key mapping page, picks what the key does (KIND: 0 default, 1 off, 2 a key, 3 open an app)
+        // and which of the listed apps it opens (kb-click:X:Y:3:APP)
+        a if a.starts_with("kb-click:") => {
+            let parts: Vec<f32> = a[9..].split(':').filter_map(|v| v.parse().ok()).collect();
+            let kb = ui.global::<crate::Kb>();
+            if let [x, y, ref rest @ ..] = parts[..] {
+                kb.invoke_deck_pointer(x, y, 0);
+                if let Some(kind) = rest.first() {
+                    kb.invoke_key_kind_chosen(*kind as i32);
+                }
+                // A fourth number picks that entry of "Pick from your apps"
+                if let Some(app) = rest.get(1) {
+                    let path = kb.invoke_app_choice_path(*app as i32);
+                    kb.set_key_app(path.clone());
+                    kb.invoke_key_app_edited(path);
+                }
+            }
+        }
         // updates-demo:CASE fills Settings > Updates with sample answers (no panels or internet needed)
         a if a.starts_with("updates-demo:") => pages::updates::demo(ui, _ctx, &a[13..]),
         // game:N starts a game on the Games & patterns page
