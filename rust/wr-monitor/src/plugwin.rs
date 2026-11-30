@@ -19,17 +19,21 @@ use std::sync::{Arc, OnceLock};
 
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_DevNode_PropertyW, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW, CM_Get_Parent,
-    CM_Locate_DevNodeW, CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+    CM_Get_DevNode_PropertyW, CM_Get_Device_IDW, CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+    CM_Get_Device_Interface_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW, CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
 };
-use windows_sys::Win32::Foundation::{DEVPROPKEY, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, DEVPROPKEY, GENERIC_WRITE, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_WRITE, OPEN_EXISTING};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use wr_core::{info, warn};
 use wr_panel::winports::wide;
 
-use crate::plug::{instance_id_from_interface, parse_pd_info, DeviceProps, PlugWatcher};
+use crate::plug::{companion_key, instance_id_from_interface, location_key, parse_pd_info, DeviceProps, PlugWatcher};
 
 /// The device interface class every USB device has; registering for it gives a message per USB device.
 const GUID_DEVINTERFACE_USB_DEVICE: GUID = GUID::from_u128(0xA5DCBF10_6530_11D2_901F_00C04FB951ED);
@@ -48,6 +52,17 @@ const DEVPKEY_BUS_REPORTED_DESC: DEVPROPKEY =
 /// DEVPKEY_Device_DeviceDesc: the driver's generic name (e.g. "USB Mass Storage Device"), the fallback.
 const DEVPKEY_DEVICE_DESC: DEVPROPKEY =
     DEVPROPKEY { fmtid: GUID::from_u128(0xA45C254E_DF1C_4EFD_8020_67D146A850E0), pid: 2 };
+/// DEVPKEY_Device_InstanceId: the instance id of the device behind a device interface (a hub's link).
+const DEVPKEY_INSTANCE_ID: DEVPROPKEY =
+    DEVPROPKEY { fmtid: GUID::from_u128(0x78C34FC8_104A_4ACA_9EA4_524D52996E57), pid: 256 };
+/// The device interface class of USB hubs (including the root hub of each USB controller).
+const GUID_DEVINTERFACE_USB_HUB: GUID = GUID::from_u128(0xF18A0E88_C30C_11D0_8815_00A0C906BED8);
+/// IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES (usbioctl.h): asks a hub about one of its ports, including
+/// the port's "companion", the other half of the same physical socket (see `companion_key`).
+const IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES: u32 = 0x0022_0458;
+/// Bytes before the companion hub's name in USB_PORT_CONNECTOR_PROPERTIES: ConnectionIndex (u32),
+/// ActualLength (u32), UsbPortProperties (u32), CompanionIndex (u16), CompanionPortNumber (u16).
+const CONNECTOR_HEADER: usize = 16;
 
 /// The decision logic, reachable from `window_proc` (which Windows calls with no user data).
 static WATCHER: OnceLock<Arc<PlugWatcher>> = OnceLock::new();
@@ -147,7 +162,170 @@ fn device_properties(instance_id: &str) -> DeviceProps {
         }
         node = parent;
     }
+    if !crate::plug::is_display(instance_id) {
+        out.companion_key = companion_of(instance_id, &out.location_paths);
+    }
     out
+}
+
+/// The instance id of a device node, e.g. `USB\ROOT_HUB30\4&1234&0&0`.
+fn node_id(node: u32) -> Option<String> {
+    let mut buf = [0u16; 512];
+    // SAFETY: the buffer and its length in UTF-16 units; the id comes back zero-terminated.
+    if unsafe { CM_Get_Device_IDW(node, buf.as_mut_ptr(), buf.len() as u32, 0) } != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..len]))
+}
+
+/// The node of a device by its instance id.
+fn locate(instance_id: &str) -> Option<u32> {
+    let id = wide(instance_id);
+    let mut node = 0u32;
+    // SAFETY: plain call with a null-terminated id.
+    (unsafe { CM_Locate_DevNodeW(&mut node, id.as_ptr(), 0) } == 0).then_some(node)
+}
+
+/// The hub interface path (what `CreateFileW` opens) of the hub device `hub_id`.
+fn hub_link(hub_id: &str) -> Option<String> {
+    let id = wide(hub_id);
+    let mut size = 0u32;
+    // SAFETY: the size call, then a buffer of that many UTF-16 units; the list is a multi-string.
+    unsafe {
+        if CM_Get_Device_Interface_List_SizeW(
+            &mut size,
+            &GUID_DEVINTERFACE_USB_HUB,
+            id.as_ptr(),
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        ) != 0
+            || size == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u16; size as usize];
+        if CM_Get_Device_Interface_ListW(
+            &GUID_DEVINTERFACE_USB_HUB,
+            id.as_ptr(),
+            buf.as_mut_ptr(),
+            size,
+            CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+        ) != 0
+        {
+            return None;
+        }
+        String::from_utf16_lossy(&buf).split('\0').find(|s| !s.is_empty()).map(str::to_string)
+    }
+}
+
+/// The instance id of the hub behind a hub interface path (the companion hub's name). The hub may
+/// give its name without the `\\?\` in front; the id can also be read from the name itself.
+fn hub_id_from_link(link: &str) -> Option<String> {
+    let full = if link.starts_with('\\') { link.to_string() } else { format!(r"\\?\{link}") };
+    hub_id_from_full_link(&full).or_else(|| instance_id_from_interface(&full))
+}
+
+/// `hub_id_from_link` for a full interface path, asking Windows.
+fn hub_id_from_full_link(link: &str) -> Option<String> {
+    let link = wide(link);
+    let mut kind = 0u32;
+    let mut buf = [0u8; 1024];
+    let mut size = buf.len() as u32;
+    // SAFETY: a fixed buffer and its size in bytes; the id is a zero-terminated UTF-16 string.
+    if unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            link.as_ptr(),
+            &DEVPKEY_INSTANCE_ID,
+            &mut kind,
+            buf.as_mut_ptr(),
+            &mut size,
+            0,
+        )
+    } != 0
+    {
+        return None;
+    }
+    strings(Some(buf[..(size as usize).min(buf.len())].to_vec())).into_iter().next()
+}
+
+/// Asks the hub at `link` about its port `port`: Some((companion port number, companion hub link or
+/// "" for the same hub)), or None when the port has no companion or the hub can't be asked.
+/// Opening a hub for this needs no admin rights (USB View does the same).
+fn port_companion(link: &str, port: u32) -> Option<(u32, String)> {
+    let path = wide(link);
+    // SAFETY: opens the hub's interface; the handle is closed below on every path.
+    let hub =
+        unsafe { CreateFileW(path.as_ptr(), GENERIC_WRITE, FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
+    if hub == INVALID_HANDLE_VALUE || hub.is_null() {
+        return None;
+    }
+    // Room for the header and a long hub name. ConnectionIndex (the port number) goes in first.
+    let mut buf = vec![0u8; CONNECTOR_HEADER + 1024];
+    buf[..4].copy_from_slice(&port.to_le_bytes());
+    let mut returned = 0u32;
+    // SAFETY: in and out are the same buffer of the given size; the call fills at most that.
+    let ok = unsafe {
+        DeviceIoControl(
+            hub,
+            IOCTL_USB_GET_PORT_CONNECTOR_PROPERTIES,
+            buf.as_ptr() as *const core::ffi::c_void,
+            buf.len() as u32,
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            buf.len() as u32,
+            &mut returned,
+            null_mut(),
+        )
+    };
+    // SAFETY: the handle from CreateFileW above.
+    unsafe { CloseHandle(hub) };
+    if ok == 0 || (returned as usize) < CONNECTOR_HEADER {
+        return None;
+    }
+    let companion_port = u16::from_le_bytes([buf[14], buf[15]]) as u32;
+    if companion_port == 0 {
+        return None;
+    }
+    let end = (returned as usize).min(buf.len());
+    let name = strings(Some(buf[CONNECTOR_HEADER..end].to_vec())).into_iter().next().unwrap_or_default();
+    Some((companion_port, name))
+}
+
+/// The other half of the socket a USB device is in, as a port key like the device's own.
+///
+/// One USB-C or USB-A socket is two ports to Windows: a USB 2 one and a USB 3 one, with different
+/// numbers (and on the USB4 ports maybe on a different controller). A mouse and a fast USB stick in
+/// the same socket therefore get different keys, so a port taught with one wasn't known for the
+/// other. The root hub knows each port's companion; this asks it. None when it can't tell.
+fn companion_of(instance_id: &str, location_paths: &[String]) -> Option<String> {
+    let key = location_key(location_paths)?;
+    // The root port's number, from the end of the key: `...#USBROOT(0)#USB(2)` -> 2.
+    let port: u32 = key.rsplit("#USB(").next()?.trim_end_matches(')').parse().ok()?;
+    // Walk up from the device to the node sitting in the root port (whose path is the key itself);
+    // its parent is the root hub.
+    let mut node = locate(instance_id)?;
+    let mut root_hub = None;
+    for _ in 0..6 {
+        let paths = strings(property(node, &DEVPKEY_LOCATION_PATHS));
+        let mut parent = 0u32;
+        // SAFETY: plain call.
+        if unsafe { CM_Get_Parent(&mut parent, node, 0) } != 0 {
+            break;
+        }
+        if paths.iter().any(|p| p.eq_ignore_ascii_case(&key)) {
+            root_hub = Some(parent);
+            break;
+        }
+        node = parent;
+    }
+    let root_hub_id = node_id(root_hub?)?;
+    let (companion_port, companion_hub) = port_companion(&hub_link(&root_hub_id)?, port)?;
+    // The companion's hub: the same root hub when no name comes back, else the one named.
+    let hub_paths = if companion_hub.is_empty() {
+        strings(property(locate(&root_hub_id)?, &DEVPKEY_LOCATION_PATHS))
+    } else {
+        strings(property(locate(&hub_id_from_link(&companion_hub)?)?, &DEVPKEY_LOCATION_PATHS))
+    };
+    companion_key(&hub_paths, companion_port).filter(|k| *k != key)
 }
 
 /// The instance ids of every device of this interface class plugged in now (used at start-up).

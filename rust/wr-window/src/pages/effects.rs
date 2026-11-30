@@ -381,8 +381,12 @@ fn teacher_heard(ctx: &Ctx, state: &Shared, app: &AppWindow, reply: Option<Value
         t.waiting_since = unix_now();
         return;
     };
-    // The same physical port answered twice: the user plugged into the wrong one.
-    if let Some((same, _)) = t.done.iter().find(|(_, k)| k.as_deref() == Some(key.as_str())) {
+    // The other half of the same socket (USB 2 / USB 3), saved with it so any device works there.
+    let companion = plug.get("companion").and_then(|v| v.as_str()).filter(|k| !k.is_empty()).map(String::from);
+    // The same physical port answered twice: the user plugged into the wrong one. A slow and a fast
+    // device in the same socket have different keys, so both halves are compared.
+    let same_socket = |k: &Option<String>| k.as_deref() == Some(key.as_str()) || (k.is_some() && *k == companion);
+    if let Some((same, _)) = t.done.iter().find(|(_, k)| same_socket(k)) {
         page.set_teach_heard(
             format!(
                 "That is the same port as {}. Unplug it and use the port shown.",
@@ -395,7 +399,7 @@ fn teacher_heard(ctx: &Ctx, state: &Shared, app: &AppWindow, reply: Option<Value
     }
     let position = all[t.step].clone();
     // The reply is ignored: the next status poll will show the corrected position anyway.
-    ask_monitor(ctx, json!({"action": "learn", "key": key, "position": position}), |_, _| {});
+    ask_monitor(ctx, json!({"action": "learn", "key": key, "companion": companion, "position": position}), |_, _| {});
     page.set_teach_heard(
         format!("Got it: {name}. That is the {} port.", position_label(Some(&position)).to_lowercase()).into(),
     );
@@ -539,11 +543,16 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
         page.on_learn(move || {
             let Some(app) = ctx2.ui.upgrade() else { return };
             let page = app.global::<EffectsPage>();
-            let key = state.borrow().last_plug.get("key").and_then(|v| v.as_str()).map(String::from);
+            let text = |name: &str| state.borrow().last_plug.get(name).and_then(|v| v.as_str()).map(String::from);
+            let (key, companion) = (text("key"), text("companion"));
             let all = positions();
             // -1 (nothing picked) turns into a huge usize, which `get` rejects, so nothing happens.
             let (Some(key), Some(position)) = (key, all.get(page.get_fix_position().max(-1) as usize)) else { return };
-            ask_monitor(&ctx2, json!({"action": "learn", "key": key, "position": position}), |_, _| {});
+            ask_monitor(
+                &ctx2,
+                json!({"action": "learn", "key": key, "companion": companion, "position": position}),
+                |_, _| {},
+            );
             page.set_status(format!("Remembered: {}.", position_label(Some(position))).into());
         });
     }
