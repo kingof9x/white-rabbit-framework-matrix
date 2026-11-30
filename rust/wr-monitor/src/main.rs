@@ -64,6 +64,8 @@
 
 /// The control channel: the named pipe the window (wr-window) uses to talk to this process.
 mod control;
+/// CPU load per logical CPU from the kernel's CPU times (no performance counters).
+mod cpu;
 /// End-to-end tests that drive the main loop with fake panels and fake readings (tests only).
 #[cfg(test)]
 mod e2e_test;
@@ -100,9 +102,15 @@ mod counters;
 /// GPU load and names.
 #[cfg(windows)]
 mod gpu;
+/// GPU use and memory from the graphics kernel (D3DKMT statistics).
+#[cfg(windows)]
+mod kmt;
 /// The "now playing" song from Windows' media controls.
 #[cfg(windows)]
 mod media;
+/// `--memory-report`: what each part of the monitor costs in memory (run by CI).
+#[cfg(windows)]
+mod memreport;
 /// The Windows side of plug events: a hidden window that receives device-change and power messages.
 #[cfg(windows)]
 mod plugwin;
@@ -126,6 +134,13 @@ mod weather;
 /// (0 for a normal Quit or for handing over to an already-running copy).
 #[cfg(windows)]
 fn main() {
+    // A report for CI, not something people run: see `memreport.rs`.
+    if std::env::args().nth(1).as_deref() == Some("--memory-report") {
+        // `--memory-report pdh` measures the performance counters on their own (seconds = 0)
+        let arg = std::env::args().nth(2).unwrap_or_default();
+        let seconds = if arg == "pdh" { 0 } else { arg.parse().unwrap_or(60) };
+        std::process::exit(memreport::run(seconds));
+    }
     std::process::exit(app::run());
 }
 

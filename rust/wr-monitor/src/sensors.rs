@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use std::collections::HashMap;
 
-use sysinfo::{CpuRefreshKind, DiskRefreshKind, Disks, Networks, RefreshKind, System};
+use sysinfo::{DiskRefreshKind, Disks, Networks, System};
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
@@ -35,17 +35,18 @@ use wr_core::render::Readings;
 use wr_core::warn;
 
 use crate::background::Background;
+use crate::cpu::CpuLoad;
 use crate::fps::FpsReader;
 use crate::weather::WeatherSettings;
 
 /// The live readings for the apps on Windows (see the file header). It is made on the main thread and
 /// moved into the main-loop thread, which is why everything in it must be `Send`.
 pub struct WindowsReadings {
-    /// sysinfo's view of each logical CPU, refreshed on every `cpu_cores` call.
-    cores: System,
-    /// A second sysinfo view for the whole-CPU history graph. sysinfo measures use between two
-    /// refreshes, so a separate one keeps the graph's sampling period apart from the per-core bars'.
-    overall: System,
+    /// Each logical CPU's use, measured between `cpu_cores` calls (`cpu.rs`, no performance counters).
+    cores: CpuLoad,
+    /// A second reader for the whole-CPU history graph. Use is measured between two readings, so a
+    /// separate one keeps the graph's sampling period apart from the per-core bars'.
+    overall: CpuLoad,
     /// Smooths the per-core values and groups logical CPUs (hyper-threads) into physical cores.
     smoother: CpuSmoother,
     /// The CPU graph's past values, one per history step.
@@ -95,10 +96,9 @@ impl WindowsReadings {
     /// Sets up every source. Only the fast sysinfo ones read anything now; each `Background` starts
     /// its thread the first time an app on screen asks for that reading.
     pub fn new() -> WindowsReadings {
-        let cpu_only = RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing().with_cpu_usage());
-        let cores = System::new_with_specifics(cpu_only);
-        let overall = System::new_with_specifics(cpu_only);
-        let logical = cores.cpus().len();
+        let cores = CpuLoad::new();
+        let overall = CpuLoad::new();
+        let logical = cores.count();
         // If the physical core count is unknown, treat every logical CPU as its own core.
         let physical = System::physical_core_count().unwrap_or(logical);
         WindowsReadings {
@@ -133,8 +133,7 @@ impl WindowsReadings {
 impl Readings for WindowsReadings {
     /// Per-core load in percent, smoothed, as the CPU app's bars show it.
     fn cpu_cores(&mut self) -> Vec<f64> {
-        self.cores.refresh_cpu_usage();
-        let percent: Vec<f64> = self.cores.cpus().iter().map(|c| c.cpu_usage() as f64).collect();
+        let percent = self.cores.per_cpu();
         self.smoother.add(&percent)
     }
 
@@ -143,10 +142,7 @@ impl Readings for WindowsReadings {
     fn cpu_history(&mut self) -> Vec<Option<f64>> {
         let now = self.started.elapsed().as_secs_f64();
         let overall = &mut self.overall;
-        self.history.get(now, || {
-            overall.refresh_cpu_usage();
-            Some(overall.global_cpu_usage() as f64 / 100.0)
-        })
+        self.history.get(now, || Some(overall.total() / 100.0))
     }
 
     /// Share of physical memory in use, 0.0-1.0 (0 if Windows can't say).
@@ -250,7 +246,9 @@ impl Readings for WindowsReadings {
         self.weather
             .entry(settings.key())
             .or_insert_with(|| {
-                Background::new("weather", crate::weather::REFRESH, None, move |_| crate::weather::reader(settings))
+                Background::new("weather", crate::weather::REFRESH, None, move |interval| {
+                    crate::weather::reader(settings, interval)
+                })
             })
             .get()
     }
