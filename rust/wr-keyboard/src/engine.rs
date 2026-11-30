@@ -324,6 +324,10 @@ fn demo_devices(skip: &[DeviceKind]) -> Vec<Found> {
     [(DeviceKind::Keyboard, keyboard), (DeviceKind::Macropad, SimPort::macropad())]
         .into_iter()
         .filter(|(kind, _)| !skip.contains(kind))
+        // WHITE_RABBIT_FAKE_KEYBOARD=keyboard: the pretend keyboard without the macropad (screenshots)
+        .filter(|(kind, _)| {
+            *kind == DeviceKind::Keyboard || std::env::var("WHITE_RABBIT_FAKE_KEYBOARD").as_deref() != Ok("keyboard")
+        })
         .map(|(kind, port)| device::identify(Device::new(kind, Box::new(port))))
         .collect()
 }

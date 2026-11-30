@@ -158,6 +158,44 @@ pub fn list_ports() -> Vec<PortInfo> {
     ports
 }
 
+/// Framework's USB devices that are plugged in now: (product id, USB position such as `1-3.2`), one per
+/// device (the device itself, not its interfaces). Used to see where the keyboard, macropad and numpad
+/// sit (`placement.rs`). Empty on error.
+pub fn list_framework_usb() -> Vec<(u16, String)> {
+    let mut out = Vec::new();
+    let usb = wide("USB");
+    // SAFETY: the device list is destroyed below; SP_DEVINFO_DATA has its size set.
+    unsafe {
+        let set = SetupDiGetClassDevsW(null(), usb.as_ptr(), null_mut(), DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        if set == -1 {
+            return out;
+        }
+        let mut index = 0;
+        loop {
+            let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(set, index, &mut info) == 0 {
+                break;
+            }
+            index += 1;
+            let id = instance_id(set, &info);
+            let (vid, pid, interface) = usb_ids(&id);
+            // The device itself has no "&MI_" (interface) part.
+            if vid != Some(0x32AC) || interface.is_some() {
+                continue;
+            }
+            let (Some(pid), Some(paths)) = (pid, registry_string(set, &info, SPDRP_LOCATION_PATHS)) else {
+                continue;
+            };
+            if let Some(location) = location_from_paths(&paths, None) {
+                out.push((pid, location));
+            }
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    out
+}
+
 /// An open COM port.
 /// Closed when dropped (see `Drop`), which happens when the last user of the `SharedPort` lets go.
 pub struct SerialPort {

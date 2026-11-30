@@ -41,6 +41,7 @@ pub mod dimming;
 pub mod hub;
 pub mod overlay;
 pub mod panel;
+pub mod placement;
 pub mod ports;
 pub mod protocol;
 #[cfg(windows)]

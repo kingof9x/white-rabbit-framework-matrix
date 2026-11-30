@@ -48,11 +48,14 @@ pub struct Setup {
     pub side: SideModule,
     /// The side module is on the left of the keyboard (else the right).
     pub module_left: bool,
+    /// With no side module: how many of the two single slots (LED Matrix or spacer) are on the
+    /// keyboard's left, 0..=2. 1 = the keyboard in the middle. Detected on Home; not saved.
+    pub kb_slot: u8,
 }
 
 impl Default for Setup {
     fn default() -> Self {
-        Self { kb: KbType::ClearRgb, side: SideModule::Macropad, module_left: false }
+        Self { kb: KbType::ClearRgb, side: SideModule::Macropad, module_left: false, kb_slot: 1 }
     }
 }
 
@@ -218,7 +221,7 @@ fn geo(setup: &Setup) -> Geo {
     let has = setup.side != SideModule::None;
     let inner = KEYBOARD_SIZE.0 + if has { module_w + SEAM } else { 2.0 * (spacer_w + SEAM) };
     let (kb_x, mod_x) = if !has {
-        (PAD + spacer_w + SEAM, 0.0)
+        (PAD + setup.kb_slot.min(2) as f32 * (spacer_w + SEAM), 0.0)
     } else if setup.module_left {
         (PAD + module_w + SEAM, PAD)
     } else {
@@ -354,7 +357,14 @@ pub fn shell(setup: &Setup) -> Shell {
         seam = Some(if setup.module_left { plates[0].0.x } else { mp.x });
         plates.push((mp, if setup.module_left { left } else { right }));
     } else {
-        for x in [g.pad, g.kb_x + KEYBOARD_SIZE.0 + SEAM] {
+        // The two single slots, left to right: `kb_slot` of them before the keyboard, the rest after.
+        let left = setup.kb_slot.min(2) as usize;
+        for i in 0..2 {
+            let x = if i < left {
+                g.pad + i as f32 * (g.spacer_w + SEAM)
+            } else {
+                g.kb_x + KEYBOARD_SIZE.0 + SEAM + (i - left) as f32 * (g.spacer_w + SEAM)
+            };
             spacers.push(R { x: x - 0.18, y: g.pad - 0.18, w: g.spacer_w, h: KEYBOARD_SIZE.1 + 0.36 });
         }
     }
