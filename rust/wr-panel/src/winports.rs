@@ -196,6 +196,72 @@ pub fn list_framework_usb() -> Vec<(u16, String)> {
     out
 }
 
+/// What a Device Manager problem code means, for the diagnostics (the common ones for USB devices).
+fn problem_meaning(code: u32) -> &'static str {
+    match code {
+        10 => "the device can't start",
+        22 => "the device is disabled",
+        24 => "the device is not present or not working properly",
+        28 => "no driver is installed",
+        31 => "the device is not working properly",
+        43 => "Windows stopped the device because it reported problems",
+        45 => "the device is not connected",
+        _ => "see Device Manager for this code",
+    }
+}
+
+/// One line per Framework USB device Windows has now (the LED panels, keyboard, macropad, numpad,
+/// expansion cards: vendor 32AC), plus any Raspberry Pi bootloader (2E8A, a panel in firmware update
+/// mode) and any device whose USB descriptor couldn't be read (vendor 0000, a device that failed to
+/// start). Each line has the name, Windows' status (working, or its Device Manager problem code), the
+/// USB position and the instance ID. Used for the diagnostics when a panel goes missing.
+pub fn device_report() -> Vec<String> {
+    let mut out = Vec::new();
+    let usb = wide("USB");
+    // SAFETY: the device list is destroyed below; SP_DEVINFO_DATA has its size set; the status call
+    // only writes the two numbers it is given.
+    unsafe {
+        let set = SetupDiGetClassDevsW(null(), usb.as_ptr(), null_mut(), DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        if set == -1 {
+            return out;
+        }
+        let mut index = 0;
+        loop {
+            let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<SP_DEVINFO_DATA>() as u32;
+            if SetupDiEnumDeviceInfo(set, index, &mut info) == 0 {
+                break;
+            }
+            index += 1;
+            let id = instance_id(set, &info);
+            let (vid, _, interface) = usb_ids(&id);
+            if !matches!(vid, Some(0x32AC) | Some(0x2E8A) | Some(0x0000)) {
+                continue;
+            }
+            let name = registry_string(set, &info, SPDRP_FRIENDLYNAME)
+                .or_else(|| registry_string(set, &info, SPDRP_DEVICEDESC))
+                .unwrap_or_else(|| "(no name)".to_string());
+            let location = registry_string(set, &info, SPDRP_LOCATION_PATHS)
+                .and_then(|paths| location_from_paths(&paths, interface))
+                .unwrap_or_else(|| "?".to_string());
+            let (mut status, mut problem) = (0u32, 0u32);
+            let state = if CM_Get_DevNode_Status(&mut status, &mut problem, info.DevInst, 0) != CR_SUCCESS {
+                "status unknown".to_string()
+            } else if status & DN_HAS_PROBLEM != 0 {
+                format!("PROBLEM code {problem}: {}", problem_meaning(problem))
+            } else if status & DN_STARTED != 0 {
+                "working".to_string()
+            } else {
+                "not started".to_string()
+            };
+            out.push(format!("{name}: {state}, at {location}, {id}"));
+        }
+        SetupDiDestroyDeviceInfoList(set);
+    }
+    out.sort();
+    out
+}
+
 /// An open COM port.
 /// Closed when dropped (see `Drop`), which happens when the last user of the `SharedPort` lets go.
 pub struct SerialPort {
@@ -342,5 +408,9 @@ impl PortSystem for WindowsPorts {
 
     fn open(&self, name: &str) -> Result<Box<dyn Port>> {
         Ok(Box::new(SerialPort::open(name)?))
+    }
+
+    fn device_report(&self) -> Vec<String> {
+        device_report()
     }
 }
