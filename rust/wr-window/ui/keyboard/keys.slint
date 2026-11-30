@@ -6,22 +6,33 @@ import { Kb } from "state.slint";
 import { Card, Group, Hint, Body, RadioButton, CheckBox, Status, Switch } from "../widgets.slint";
 import { OnOff } from "parts.slint";
 
-// A program path with a Browse button, and a button that picks White Rabbit itself.
-component AppPath inherits HorizontalLayout {
+// The program a key or combo opens: a list of this computer's apps (White Rabbit, Framework Control,
+// the Start menu), or any program's path typed in or picked with Browse.
+component AppPath inherits VerticalLayout {
     in-out property <string> path;
     callback edited(string);
     callback browse();
-    spacing: 8px;
-    LineEdit {
-        horizontal-stretch: 1;
-        text <=> root.path;
-        placeholder-text: "C:\\Program Files\\...\\program.exe";
-        edited(t) => { root.edited(t); }
+    spacing: 6px;
+    ComboBox {
+        model: Kb.app-choices;
+        current-index: 0;
+        selected => {
+            if self.current-index > 0 {
+                root.path = Kb.app-choice-path(self.current-index);
+                root.edited(root.path);
+            }
+            self.current-index = 0;
+        }
     }
-    Button { text: "Browse…"; clicked => { root.browse(); } }
-    if Kb.this-app-path != "": Button {
-        text: "This app";
-        clicked => { root.path = Kb.this-app-path; root.edited(Kb.this-app-path); }
+    HorizontalLayout {
+        spacing: 8px;
+        LineEdit {
+            horizontal-stretch: 1;
+            text <=> root.path;
+            placeholder-text: "C:\\Program Files\\...\\program.exe";
+            edited(t) => { root.edited(t); }
+        }
+        Button { text: "Browse…"; clicked => { root.browse(); } }
     }
 }
 
@@ -47,41 +58,33 @@ component ComboRow inherits HorizontalLayout {
 
 export component KbKeysPage inherits VerticalLayout {
     spacing: 12px;
+    // Which layer the picture above shows: a view only, it changes nothing on the keyboard
     HorizontalLayout {
-        spacing: 8px;
-        Status { text: "Click a key to change it. Changes are saved on the device right away, and work on any computer."; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+        spacing: 16px;
+        alignment: start;
+        Body { text: "Picture shows keys:"; vertical-alignment: center; color: Theme.text2; }
+        RadioButton { text: "Pressed on their own"; checked: Kb.keys-kb-view == 0; clicked => { Kb.keys-view-chosen(0, 0); } }
+        RadioButton { text: "With Fn held"; checked: Kb.keys-kb-view == 1; clicked => { Kb.keys-view-chosen(0, 1); } }
+        if Kb.side == 1: Body { text: "   Macropad:"; vertical-alignment: center; color: Theme.text2; }
+        if Kb.side == 1: RadioButton { text: "A: MIDI notes"; checked: Kb.keys-pad-view == 0; clicked => { Kb.keys-view-chosen(1, 0); } }
+        if Kb.side == 1: RadioButton { text: "B: Numpad"; checked: Kb.keys-pad-view == 1; clicked => { Kb.keys-view-chosen(1, 1); } }
+    }
+    Status {
+        text: "Click a key in the picture to change it. The top row's caps show the shortcut, with its F-key above it (F12 is the Frmwk key). Changes are saved on the device right away, and work on any computer.";
+        wrap: word-wrap;
     }
     if Kb.kb-present: Card {
         icon: @image-url("../icons/keyboard.svg");
-        title: "Top row (F1 to F12)";
+        title: "Fn lock: what the top row does";
         help: Kb.fn-lock < 0
-            ? "Needs the latest keyboard firmware: update it on the Firmware page. Until then, Fn + Esc swaps the two."
-            : "What the top row does when you press a key on its own. Hold Fn to get the other one. Fn + Esc swaps them too, and the keyboard remembers the choice. Picking an option also puts back any top-row key whose shortcut and F-key got swapped.";
-        HorizontalLayout {
+            ? "Your keyboard's firmware is too old for this setting. Update the keyboard on the Firmware page, then come back. Until then, Fn + Esc switches it."
+            : "Shortcuts: F3 turns the volume up, Fn + F3 is F3. F1 to F12: F3 is F3, Fn + F3 turns the volume up. Fn + Esc also switches it.";
+        if Kb.fn-lock >= 0: HorizontalLayout {
             spacing: 16px;
-            RadioButton { text: "Shortcuts (volume, brightness...)"; enabled: Kb.fn-lock >= 0; checked: Kb.fn-lock == 0; clicked => { Kb.fn-lock-chosen(false); } }
-            RadioButton { text: "F1 to F12"; enabled: Kb.fn-lock >= 0; checked: Kb.fn-lock == 1; clicked => { Kb.fn-lock-chosen(true); } }
+            RadioButton { text: "Shortcuts (volume, brightness…)"; checked: Kb.fn-lock == 0; clicked => { Kb.fn-lock-chosen(false); } }
+            RadioButton { text: "F1 to F12"; checked: Kb.fn-lock == 1; clicked => { Kb.fn-lock-chosen(true); } }
         }
-    }
-    Card {
-        icon: @image-url("../icons/keyboard.svg");
-        title: "Keyboard map shows";
-        help: "Which keys to show and change below: on their own, or with Fn held down. This only changes the picture; the Top row setting changes what the keys do. With F1 to F12 on top, the top row's two are swapped.";
-        HorizontalLayout {
-            spacing: 16px;
-            RadioButton { text: "Without Fn"; checked: Kb.keys-kb-view == 0; clicked => { Kb.keys-view-chosen(0, 0); } }
-            RadioButton { text: "With Fn held"; checked: Kb.keys-kb-view == 1; clicked => { Kb.keys-view-chosen(0, 1); } }
-        }
-    }
-    if Kb.side == 1: Card {
-        icon: @image-url("../icons/grid.svg");
-        title: "Macropad shows";
-        help: "The macropad's two layers. The top combo switches between them.";
-        HorizontalLayout {
-            spacing: 16px;
-            RadioButton { text: "A: MIDI notes"; checked: Kb.keys-pad-view == 0; clicked => { Kb.keys-view-chosen(1, 0); } }
-            RadioButton { text: "B: Numpad"; checked: Kb.keys-pad-view == 1; clicked => { Kb.keys-view-chosen(1, 1); } }
-        }
+        if Kb.fn-lock < 0: Button { text: "Update firmware"; clicked => { Kb.page = "firmware"; } }
     }
     if Kb.key-selected: Group {
         title: Kb.key-title;
@@ -113,7 +116,7 @@ export component KbKeysPage inherits VerticalLayout {
                 padding-left: 30px;
                 spacing: 6px;
                 AppPath { path <=> Kb.key-app; edited(t) => { Kb.key-app-edited(t); } browse => { Kb.key-app-browse(); } }
-                Hint { text: "\"This app\" opens White Rabbit (handy on F12 instead of Framework's website). Works while White Rabbit is running in the notification area, where it waits when you close the window and starts with Windows."; }
+                Hint { text: "Pick from the list (Framework Control and White Rabbit are at the top), or Browse for any program. Works while White Rabbit is running in the notification area, where it waits when you close the window and starts with Windows."; }
             }
         }
         if Kb.key-note != "": Hint { text: Kb.key-note; }

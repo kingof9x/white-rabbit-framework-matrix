@@ -218,9 +218,12 @@ pub fn start(repaint: impl Fn() + Send + 'static, demo: bool) -> EngineHandle {
     EngineHandle { tx, status, thread: Some(thread) }
 }
 
-/// Pretend devices for `--demo`.
+/// Pretend devices for `--demo`. WHITE_RABBIT_FAKE_KEYBOARD=old pretends the keyboard has firmware
+/// from before Fn lock could be set from the app.
 fn demo_devices(skip: &[DeviceKind]) -> Vec<Found> {
-    [(DeviceKind::Keyboard, SimPort::keyboard()), (DeviceKind::Macropad, SimPort::macropad())]
+    let old = std::env::var("WHITE_RABBIT_FAKE_KEYBOARD").is_ok_and(|v| v == "old");
+    let keyboard = if old { SimPort::keyboard_without_fn_lock() } else { SimPort::keyboard() };
+    [(DeviceKind::Keyboard, keyboard), (DeviceKind::Macropad, SimPort::macropad())]
         .into_iter()
         .filter(|(kind, _)| !skip.contains(kind))
         .map(|(kind, port)| device::identify(Device::new(kind, Box::new(port))))

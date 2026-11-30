@@ -46,6 +46,15 @@ mod tests {
         assert_eq!(super::file_name("\"C:/x/y.lnk\" "), "y.lnk");
         assert_eq!(super::file_name(""), "");
     }
+
+    #[test]
+    fn shortcut_and_web_names() {
+        assert_eq!(super::strip_shortcut("Framework Control.lnk"), "Framework Control");
+        assert_eq!(super::strip_shortcut("Site.URL"), "Site");
+        assert_eq!(super::strip_shortcut("Arena.exe"), "Arena.exe");
+        assert!(super::is_web(" http://127.0.0.1:8090"));
+        assert!(!super::is_web(r"C:\Apps\Arena.exe"));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -79,6 +88,20 @@ fn ready(st: &State, kind: DeviceKind) -> Option<&DeviceStatus> {
 /// The file name at the end of a Windows path (works the same on any system).
 fn file_name(path: &str) -> &str {
     path.trim().trim_matches('"').rsplit(['\\', '/']).next().unwrap_or("")
+}
+
+/// A web page rather than a program (Framework Control can be its page in the browser).
+fn is_web(path: &str) -> bool {
+    let p = path.trim().to_lowercase();
+    p.starts_with("http://") || p.starts_with("https://")
+}
+
+/// A shortcut's name without .lnk or .url.
+fn strip_shortcut(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("lnk") || ext.eq_ignore_ascii_case("url") => stem,
+        _ => name,
+    }
 }
 
 /// The keys the "A key" list offers.
@@ -129,6 +152,9 @@ impl State {
 
     /// A short name for an "Open an app" key: the program's name.
     fn app_short(&self, slot: usize) -> String {
+        if is_web(&self.s.apps[slot]) {
+            return "Web page".into();
+        }
         let name = file_name(&self.s.apps[slot]);
         let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
         if stem.is_empty() {
@@ -139,9 +165,14 @@ impl State {
     }
 
     fn app_long(&self, slot: usize) -> String {
-        match file_name(&self.s.apps[slot]) {
+        let path = &self.s.apps[slot];
+        if is_web(path) {
+            return format!("Open {}", path.trim());
+        }
+        match file_name(path) {
             "" => "Open an app (no program picked yet)".into(),
-            name => format!("Open {name}"),
+            // Start menu shortcuts: their name without .lnk
+            name => format!("Open {}", strip_shortcut(name)),
         }
     }
 
@@ -241,6 +272,14 @@ pub fn decorate(st: &State, placed: &mut [PlacedKey]) -> Vec<Rgb> {
             }
             if k.def.main == "Space" && effective == 0x002C {
                 k.def.main = String::new();
+            }
+            // The top row's caps show what a key does (Mute, Vol+, Frmwk...): name the F-key above it
+            // too, so F1 to F12 can be found (F12 is the "Frmwk" key without Fn).
+            if k.dev == Dev::Keyboard && (1..=12).contains(&k.index) && code != KC_TRNS {
+                let f = format!("F{}", k.index);
+                if k.def.main != f {
+                    k.def.top = f;
+                }
             }
             if !connected {
                 COLOR_SEE_THROUGH

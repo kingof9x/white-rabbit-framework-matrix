@@ -224,6 +224,65 @@ pub fn find_framework_control() -> Option<Target> {
     framework_control_port().map(|p| Target::Url(format!("http://127.0.0.1:{p}")))
 }
 
+/// Start menu shortcuts that aren't programs to open from a key.
+fn is_noise_shortcut(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    ["uninstall", "readme", "read me", "help", "release notes", "license", "documentation", "manual"]
+        .iter()
+        .any(|w| lower.contains(w))
+}
+
+/// The programs in Start menu folders (shortcuts in the folder and one level of subfolders),
+/// as (name, shortcut path), sorted by name without repeats.
+fn shortcuts_in(folders: &[PathBuf]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for folder in folders {
+        let mut dirs = vec![folder.clone()];
+        dirs.extend(subdirs(folder));
+        for dir in dirs {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                if !path.is_file() || !matches!(ext.as_str(), "lnk" | "url") {
+                    continue;
+                }
+                let name = path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                if name.is_empty() || is_noise_shortcut(&name) {
+                    continue;
+                }
+                out.push((name, path.display().to_string()));
+            }
+        }
+    }
+    out.sort_by_key(|a| a.0.to_lowercase());
+    out.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
+    out
+}
+
+/// Programs to offer for an "Open an app" key, as (name shown, what to open): White Rabbit, then
+/// Framework Control when it's installed, then the Start menu's programs.
+pub fn app_choices(this_app: &str) -> Vec<(String, String)> {
+    let folders: Vec<PathBuf> =
+        ["ProgramData", "APPDATA"].iter().filter_map(|v| env(v)).map(|b| Path::new(&b).join(START_MENU)).collect();
+    let start_menu = shortcuts_in(&folders);
+    let mut out = Vec::new();
+    if !this_app.is_empty() {
+        out.push(("White Rabbit (this app)".to_string(), this_app.to_string()));
+    }
+    let fc_name = compact(FC_SHORTCUT_NAME);
+    match start_menu.iter().find(|(n, _)| compact(n) == fc_name) {
+        Some((_, path)) => out.push((FC_SHORTCUT_NAME.to_string(), path.clone())),
+        None => match find_framework_control() {
+            Some(Target::File(p)) => out.push((FC_SHORTCUT_NAME.to_string(), p.display().to_string())),
+            Some(Target::Url(u)) => out.push((format!("{FC_SHORTCUT_NAME} (its page in the browser)"), u)),
+            _ => {}
+        },
+    }
+    // The rest of the Start menu, without the two offered above
+    out.extend(start_menu.into_iter().filter(|(n, _)| !compact(n).starts_with("whiterabbit") && compact(n) != fc_name));
+    out
+}
+
 /// Opens what the finders returned. Some(message) to show the user when it didn't open.
 pub fn open_target(target: Option<Target>, app_name: &str) -> Option<String> {
     match target {
@@ -464,6 +523,20 @@ mod tests {
         std::fs::create_dir_all(&deep).unwrap();
         std::fs::write(deep.join(LHM_EXE), b"").unwrap();
         assert_eq!(find_exe_under(&dir, false), Some(deep.join(LHM_EXE)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn start_menu_programs() {
+        let dir = std::env::temp_dir().join(format!("wr-startmenu-{}", std::process::id()));
+        let sub = dir.join("Framework Control");
+        std::fs::create_dir_all(&sub).unwrap();
+        for f in ["Notepad.lnk", "zoom.lnk", "Uninstall Zoom.lnk", "notes.txt"] {
+            std::fs::write(dir.join(f), b"").unwrap();
+        }
+        std::fs::write(sub.join("Framework Control.lnk"), b"").unwrap();
+        std::fs::write(sub.join("Website.url"), b"").unwrap();
+        let names: Vec<String> = shortcuts_in(std::slice::from_ref(&dir)).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["Framework Control", "Notepad", "Website", "zoom"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

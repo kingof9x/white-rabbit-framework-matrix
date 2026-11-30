@@ -1151,10 +1151,20 @@ pub fn wire(app: &AppWindow) {
     }
     let g = app.global::<App>();
     g.set_legends(ModelRc::from(st.borrow().legends.clone()));
-    if cfg!(windows) {
-        // "This app" for an Open an app key: White Rabbit, which opens this window
-        g.set_this_app_path(crate::paths::app_dir().join("WhiteRabbit.exe").display().to_string().into());
-    }
+    // White Rabbit itself (it opens this window), offered first for an Open an app key
+    let this_app = if cfg!(windows) {
+        crate::paths::app_dir().join("WhiteRabbit.exe").display().to_string()
+    } else {
+        String::new()
+    };
+    // "Pick from your apps": White Rabbit, Framework Control, then the Start menu's programs
+    let choices = crate::external::app_choices(&this_app);
+    let mut names: Vec<SharedString> = vec!["Pick from your apps…".into()];
+    names.extend(choices.iter().map(|(n, _)| SharedString::from(n.as_str())));
+    g.set_app_choices(ModelRc::new(VecModel::from(names)));
+    g.on_app_choice_path(move |i| {
+        usize::try_from(i - 1).ok().and_then(|i| choices.get(i)).map(|(_, p)| p.as_str().into()).unwrap_or_default()
+    });
 
     // A callback that reads the window, changes the state and refreshes what depends on it.
     macro_rules! on {
