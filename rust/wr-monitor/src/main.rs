@@ -64,6 +64,8 @@
 
 /// The control channel: the named pipe the window (wr-window) uses to talk to this process.
 mod control;
+/// CPU load per logical CPU from the kernel's CPU times (no performance counters).
+mod cpu;
 /// End-to-end tests that drive the main loop with fake panels and fake readings (tests only).
 #[cfg(test)]
 mod e2e_test;
