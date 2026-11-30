@@ -55,5 +55,7 @@ jobs:
       - name: Memory report
         if: runner.os == 'Windows'
         continue-on-error: true
-        run: cargo run -q -p wr-monitor -- --memory-report 160
+        run: |
+          cargo run -q -p wr-monitor -- --memory-report 160
+          cargo run -q -p wr-monitor -- --memory-report pdh
 

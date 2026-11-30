@@ -110,6 +110,9 @@ fn settle(report: &mut Report, what: &str) {
 
 /// Runs the report; returns the exit code.
 pub fn run(seconds: u64) -> i32 {
+    if seconds == 0 {
+        return pdh();
+    }
     println!("White Rabbit memory report (Task Manager's Memory column = private working set)");
     println!("{:<44} {:>11}   {:>10}", "after", "memory", "change");
     let mut r = Report { last: 0, first: 0 };
@@ -130,27 +133,8 @@ pub fn run(seconds: u64) -> i32 {
     let _ = wr_keyboard::device::any_present();
     settle(&mut r, "looking for a keyboard (HID list)");
 
-    // The sysinfo parts one by one, PDH (performance counters) on its own first.
-    // SAFETY: opens an empty PDH query, which stays open (as the monitor's would).
-    unsafe {
-        let mut q = std::ptr::null_mut();
-        windows_sys::Win32::System::Performance::PdhOpenQueryW(std::ptr::null(), 0, &mut q);
-    }
-    settle(&mut r, "PDH (performance counters) loaded");
-    let _cores = sysinfo::System::physical_core_count();
-    settle(&mut r, "sysinfo: physical core count");
-    let cpu_only = sysinfo::RefreshKind::nothing().with_cpu(sysinfo::CpuRefreshKind::nothing().with_cpu_usage());
-    let mut s1 = sysinfo::System::new_with_specifics(cpu_only);
-    settle(&mut r, "sysinfo: CPU (PDH idle-time counters)");
-    s1.refresh_cpu_usage();
-    settle(&mut r, "sysinfo: CPU read once");
-    let _d = sysinfo::Disks::new_with_refreshed_list_specifics(sysinfo::DiskRefreshKind::nothing().with_io_usage());
-    settle(&mut r, "sysinfo: disks");
-    let _n = sysinfo::Networks::new_with_refreshed_list();
-    settle(&mut r, "sysinfo: network adapters");
-
     let mut readings = WindowsReadings::new();
-    settle(&mut r, "the monitor's readings (all of the above)");
+    settle(&mut r, "the monitor's readings (CPU, disks, network)");
 
     let once = |readings: &mut WindowsReadings| {
         readings.cpu_cores();
@@ -163,7 +147,7 @@ pub fn run(seconds: u64) -> i32 {
     settle(&mut r, "CPU, memory, battery, network read");
 
     readings.disk();
-    settle(&mut r, "all disks (performance counters)");
+    settle(&mut r, "all disks (PDH performance counters)");
     readings.disk();
 
     readings.drive_space("C:");
@@ -234,5 +218,31 @@ pub fn run(seconds: u64) -> i32 {
     }
     println!("  (grew {:.0} KB)", kb(r.last) - kb(start));
     keyboard.stop();
+    0
+}
+
+/// `--memory-report pdh`: what Windows' performance counters (PDH) and sysinfo's CPU reading cost on
+/// their own, for comparison with the monitor's own CPU reader.
+fn pdh() -> i32 {
+    let mut r = Report { last: 0, first: 0 };
+    r.line("start");
+    // SAFETY: opens an empty PDH query, which stays open (as the monitor's would).
+    unsafe {
+        let mut q = std::ptr::null_mut();
+        windows_sys::Win32::System::Performance::PdhOpenQueryW(std::ptr::null(), 0, &mut q);
+    }
+    settle(&mut r, "PDH (performance counters) loaded");
+    let _cores = sysinfo::System::physical_core_count();
+    settle(&mut r, "sysinfo: physical core count");
+    let cpu_only = sysinfo::RefreshKind::nothing().with_cpu(sysinfo::CpuRefreshKind::nothing().with_cpu_usage());
+    let mut s1 = sysinfo::System::new_with_specifics(cpu_only);
+    settle(&mut r, "sysinfo: CPU (PDH idle-time counters)");
+    s1.refresh_cpu_usage();
+    settle(&mut r, "sysinfo: CPU read once");
+    let _d = sysinfo::Disks::new_with_refreshed_list_specifics(sysinfo::DiskRefreshKind::nothing().with_io_usage());
+    settle(&mut r, "sysinfo: disks");
+    let _n = sysinfo::Networks::new_with_refreshed_list();
+    settle(&mut r, "sysinfo: network adapters");
+
     0
 }

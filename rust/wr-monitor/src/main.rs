@@ -133,7 +133,9 @@ mod weather;
 fn main() {
     // A report for CI, not something people run: see `memreport.rs`.
     if std::env::args().nth(1).as_deref() == Some("--memory-report") {
-        let seconds = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(60);
+        // `--memory-report pdh` measures the performance counters on their own (seconds = 0)
+        let arg = std::env::args().nth(2).unwrap_or_default();
+        let seconds = if arg == "pdh" { 0 } else { arg.parse().unwrap_or(60) };
         std::process::exit(memreport::run(seconds));
     }
     std::process::exit(app::run());
