@@ -229,6 +229,10 @@ export global Kb {
     // Macropad: top corners keep the layer color; brightness balance (percent)
     in property <bool> corner-lights;
     callback corner-lights-toggled(bool);
+    // Macropad: battery charge look (0 off, 1 fill up, 2 bar graph, 3 battery shape) and the charge now
+    in property <int> pad-battery;
+    in property <string> battery-now;
+    callback pad-battery-chosen(int);
 
     // Updates
     in property <string> version;

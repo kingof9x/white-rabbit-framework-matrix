@@ -17,6 +17,7 @@
 // effects, key codes and keymaps (with their generated data tables), key and LED layouts, and
 // the HID message format.
 pub mod audio;
+pub mod battery;
 pub mod builtin;
 pub mod effects;
 pub mod keycodes;

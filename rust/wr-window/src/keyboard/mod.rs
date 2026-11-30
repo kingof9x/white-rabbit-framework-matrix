@@ -44,6 +44,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use wr_keyboard::audio::{AudioColors, KeyReact};
+use wr_keyboard::battery::BatteryLook;
 use wr_keyboard::builtin::qmk_hsv;
 use wr_keyboard::deck::{self, Choice, Dev, KbType, Look, PlacedKey, Preview, Scene};
 use wr_keyboard::effects::LinkedEffect;
@@ -506,6 +507,32 @@ impl State {
         }
     }
 
+    /// `colors` with the macropad's keys replaced by the battery picture while it shows the battery.
+    fn battery_key_colors(
+        &self,
+        placed: &[PlacedKey],
+        mut colors: Vec<wr_keyboard::effects::Rgb>,
+    ) -> Vec<wr_keyboard::effects::Rgb> {
+        let Some(d) = ready(&self.status, DeviceKind::Macropad) else {
+            return colors;
+        };
+        let battery = &self.status.battery_colors;
+        if battery.is_empty() {
+            return colors;
+        }
+        let defs = keys::macropad_keys(self.layer());
+        for (led, key) in keys::map_leds_to_keys(&d.leds, &defs, MODULE_GRID).into_iter().enumerate() {
+            if let (Some(c), Some(i)) =
+                (battery.get(led), placed.iter().position(|p| p.dev == Dev::Module && p.index == key))
+            {
+                if let Some(slot) = colors.get_mut(i) {
+                    *slot = *c;
+                }
+            }
+        }
+        colors
+    }
+
     /// Per-key colors of audio mode's last frame, for the picture.
     ///
     /// None when the engine isn't drawing audio. Otherwise one color per placed key (black for keys
@@ -625,6 +652,7 @@ fn push_all(app: &AppWindow, st: &State) {
         SideModule::Numpad => 2,
     });
     g.set_module_left(s.setup.module_left);
+    g.set_pad_battery(BatteryLook::ALL.iter().position(|l| *l == s.pad_battery).unwrap_or(0) as i32);
     let look = st.edit_look();
     g.set_show_effect(settings::choice_str(look.choice).into());
     g.set_show_hue(look.hue as i32);
@@ -1061,6 +1089,8 @@ fn tick(app: &AppWindow, st: &mut State) {
         } else {
             preview.colors(&scene, &placed)
         };
+        // The macropad shows the battery: its keys take the battery picture instead
+        let colors = if page == "keys" { colors } else { st.battery_key_colors(&placed, colors) };
         let accent = g_accent(app);
         let pic = render::draw(&scene, &placed, &colors, &shell, width, accent);
         let typing = preview.typing(&scene);
@@ -1119,6 +1149,16 @@ fn tick(app: &AppWindow, st: &mut State) {
         st.draw_cost = started.elapsed();
         st.last_draw = Instant::now();
     }
+
+    // The charge under the Macropad page's battery choice
+    g.set_battery_now(match (st.s.pad_battery, status.battery) {
+        (BatteryLook::Off, _) => SharedString::new(),
+        (_, Some(c)) => format!("Battery {}%{}", c.percent, if c.charging { ", charging" } else { "" }).into(),
+        (_, None) if matches!(status.macropad, Slot::Ready(_)) => {
+            "This PC has no battery to show, so the macropad shows an empty one.".into()
+        }
+        (_, None) => "Shows once the macropad is plugged in.".into(),
+    });
 
     // Save the settings file (keyboard.txt, a small text file) whenever anything in them changed this
     // frame; comparing to the last saved copy avoids needless writes. Write errors are ignored inside
@@ -1368,6 +1408,8 @@ pub fn wire(app: &AppWindow) {
         app.global::<App>()
             .set_audio_keys(KeyReact::ALL.iter().position(|k| *k == st.s.audio_keys).unwrap_or(0) as i32);
         st.find_microphones();
+        // The battery charge on the macropad, if chosen (the background part showed it until now)
+        st.engine.send(Command::SetBattery(st.s.pad_battery));
         // The background part had the audio show running: carry it on in the window seamlessly.
         if audio_was_on {
             st.set_audio(true);
@@ -1520,6 +1562,12 @@ pub fn wire(app: &AppWindow) {
     on!(on_layer_chosen, |_app, st, layer: i32| {
         st.local_layer = layer as u8;
         st.engine.send(Command::SetLayer(layer as u8));
+    });
+    // Macropad page, "Battery charge": Off, Fill up, Bar graph or Battery shape. Saved with the settings.
+    on!(on_pad_battery_chosen, |app, st, which: i32| {
+        st.s.pad_battery = BatteryLook::ALL.get(which as usize).copied().unwrap_or_default();
+        st.engine.send(Command::SetBattery(st.s.pad_battery));
+        app.global::<App>().set_pad_battery(which);
     });
     // Fn lock on: the keyboard's top row sends F1..F12 without Fn; off: media and brightness keys.
     on!(on_fn_lock_chosen, |_app, st, on: bool| {

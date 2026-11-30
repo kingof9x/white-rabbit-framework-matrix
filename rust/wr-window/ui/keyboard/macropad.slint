@@ -22,6 +22,22 @@ export component KbMacropadPage inherits VerticalLayout {
         help: Kb.combos-known ? "The two top corner keys stay cyan on layer A and orange on layer B. Off: they follow the effect, and the whole macropad flashes the layer color when you switch." : "Needs the latest macropad firmware: update it on the Firmware page.";
         OnOff { checked: Kb.corner-lights; enabled: Kb.combos-known; toggled(v) => { Kb.corner-lights-toggled(v); } }
     }
+    Card {
+        icon: @image-url("../icons/sparkle.svg");
+        title: "Battery charge";
+        help: "Show the laptop's battery on the macropad: green, then yellow at 30%, orange at 20% and red at 10%. The keyboard keeps its own lighting.";
+        VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 16px;
+                RadioButton { text: "Off"; checked: Kb.pad-battery == 0; clicked => { Kb.pad-battery-chosen(0); } }
+                RadioButton { text: "Fill up"; checked: Kb.pad-battery == 1; clicked => { Kb.pad-battery-chosen(1); } }
+                RadioButton { text: "Bar graph"; checked: Kb.pad-battery == 2; clicked => { Kb.pad-battery-chosen(2); } }
+                RadioButton { text: "Battery shape"; checked: Kb.pad-battery == 3; clicked => { Kb.pad-battery-chosen(3); } }
+            }
+            if Kb.battery-now != "": Hint { text: Kb.battery-now; }
+        }
+    }
     Group {
         title: Kb.pad-key;
         help: "Click a macropad key in the picture to see what it sends.";
