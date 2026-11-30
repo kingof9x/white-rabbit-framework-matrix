@@ -12,6 +12,7 @@
 //! with no locking between the window and the monitor.
 
 use crate::audio::{AudioColors, AudioLook, KeyReact};
+use crate::battery::BatteryLook;
 use crate::deck::{Choice, Dev, KbType, Look, Setup};
 use crate::effects::LinkedEffect;
 use crate::keycodes::APP_SLOTS;
@@ -63,6 +64,8 @@ pub struct Saved {
     pub audio_keys: KeyReact,
     /// Look for a newer version when the app starts.
     pub auto_update: bool,
+    /// Macropad page: show the laptop's battery charge on the macropad, and in which look.
+    pub pad_battery: BatteryLook,
 }
 
 impl Saved {
@@ -99,6 +102,7 @@ impl Default for Saved {
             audio_colors: AudioColors::Auto,
             audio_keys: KeyReact::Off,
             auto_update: true,
+            pad_battery: BatteryLook::Off,
         }
     }
 }
@@ -216,6 +220,7 @@ pub fn to_text(s: &Saved) -> String {
     // The device name goes last on the line, since it may contain spaces.
     out += &format!("audio-input={} {}\n", if s.audio_mic { "mic" } else { "playback" }, s.audio_device);
     out += &format!("audio-colors={}\naudio-keys={}\n", s.audio_colors.key(), s.audio_keys.key());
+    out += &format!("pad-battery={}\n", s.pad_battery.key());
     if let Some(a) = s.autostart {
         out += &format!("autostart={a}\n");
     }
@@ -278,6 +283,7 @@ pub fn from_text(text: &str) -> Saved {
             "tray" => s.tray = v != "false",
             "auto-update" => s.auto_update = v != "false",
             "audio-keys" => s.audio_keys = KeyReact::from_key(v).unwrap_or_default(),
+            "pad-battery" => s.pad_battery = BatteryLook::from_key(v).unwrap_or_default(),
             "audio-colors" => s.audio_colors = AudioColors::from_key(v).unwrap_or_default(),
             "audio-input" => {
                 let (kind, name) = v.split_once(' ').unwrap_or((v, ""));
@@ -380,6 +386,7 @@ mod tests {
         s.audio_mic = true;
         s.audio_colors = AudioColors::One(170.0 / 255.0, 1.0);
         s.audio_keys = KeyReact::Ripple;
+        s.pad_battery = BatteryLook::Shape;
         s.audio_device = "Microphone (Realtek(R) Audio)".into();
         s.paint.insert((Dev::Keyboard, 30), (128, 255));
         s.paint.insert((Dev::Module, 3), (0, 0));

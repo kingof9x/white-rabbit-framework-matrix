@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Map, Value};
 use wr_core::info;
+use wr_keyboard::battery::BatteryLook;
 use wr_keyboard::deck::Choice;
 use wr_keyboard::effects::EffectParams;
 use wr_keyboard::engine::{self, AudioSettings, Command, EngineHandle};
@@ -74,6 +75,8 @@ struct Inner {
     engine: Option<EngineHandle>,
     /// What the engine was last set up to do.
     running: Want,
+    /// The battery look the engine was last given for the macropad.
+    running_battery: BatteryLook,
 }
 
 /// The keyboard part of the monitor. Made once in `app::run`, shared as `Arc` (see `job`).
@@ -115,6 +118,7 @@ impl KeyboardJob {
                 audio_on: false,
                 engine: None,
                 running: Want::Nothing,
+                running_battery: BatteryLook::Off,
             }),
             file,
             demo,
@@ -176,33 +180,48 @@ impl KeyboardJob {
     /// or off (None). The engine is started on first need; its first argument is the "status changed"
     /// callback for a window to repaint, which the monitor has no use for.
     fn apply(&self, inner: &mut Inner) {
-        let want = if inner.holder.is_some() { Want::Nothing } else { want_of(&inner.settings, inner.audio_on) };
-        if want == inner.running {
+        let held = inner.holder.is_some();
+        let want = if held { Want::Nothing } else { want_of(&inner.settings, inner.audio_on) };
+        // The battery on the macropad (Macropad page) runs beside whatever the keyboard shows.
+        let battery = if held { BatteryLook::Off } else { inner.settings.pad_battery };
+        if want == inner.running && battery == inner.running_battery {
             return;
         }
         info!(
-            "Keyboard: {}",
+            "Keyboard: {}, macropad battery {}",
             match &want {
                 Want::Nothing => "the devices run their own effects".to_string(),
                 Want::Drawn(p, _) => format!("drawing {:?}", p.effect),
                 Want::Audio(a) => format!("audio show {:?}", a.look),
-            }
+            },
+            battery.key()
         );
-        match &want {
+        if want == Want::Nothing && battery == BatteryLook::Off {
             // Dropping the engine hands the lights back to the devices' saved effects
-            Want::Nothing => inner.engine = None,
-            Want::Drawn(params, side) => {
-                let engine = inner.engine.get_or_insert_with(|| engine::start(|| {}, self.demo));
-                engine.send(Command::SetAudio(None));
-                engine.send(Command::SetSide(*side));
-                engine.send(Command::SetLinked(Some(*params)));
+            inner.engine = None;
+        } else {
+            let fresh = inner.engine.is_none();
+            let engine = inner.engine.get_or_insert_with(|| engine::start(|| {}, self.demo));
+            if fresh || want != inner.running {
+                match &want {
+                    Want::Nothing => {
+                        engine.send(Command::SetAudio(None));
+                        engine.send(Command::SetLinked(None));
+                    }
+                    Want::Drawn(params, side) => {
+                        engine.send(Command::SetAudio(None));
+                        engine.send(Command::SetSide(*side));
+                        engine.send(Command::SetLinked(Some(*params)));
+                    }
+                    Want::Audio(set) => engine.send(Command::SetAudio(Some(set.clone()))),
+                }
             }
-            Want::Audio(set) => {
-                let engine = inner.engine.get_or_insert_with(|| engine::start(|| {}, self.demo));
-                engine.send(Command::SetAudio(Some(set.clone())));
+            if fresh || battery != inner.running_battery {
+                engine.send(Command::SetBattery(battery));
             }
         }
         inner.running = want;
+        inner.running_battery = battery;
     }
 
     /// The window's "keyboard" command:
@@ -263,6 +282,7 @@ impl KeyboardJob {
         let mut inner = self.lock();
         inner.engine = None;
         inner.running = Want::Nothing;
+        inner.running_battery = BatteryLook::Off;
     }
 }
 
@@ -372,5 +392,22 @@ mod tests {
         ask(&job, json!({"cmd": "keyboard"}));
         assert_eq!(job.apps()[0], "C:\\Windows\\notepad.exe");
         assert_eq!(reloads.load(Ordering::SeqCst), 1);
+    }
+
+    /// The battery on the macropad needs the engine on its own, and stops while the window holds the
+    /// keyboard (the window draws it then).
+    #[test]
+    fn the_macropad_battery_runs_with_the_window_closed() {
+        let s = Saved { pad_battery: BatteryLook::BarGraph, ..Default::default() };
+        let (job, _, _) = job("battery", Some(&settings::to_text(&s)));
+        job.apply(&mut job.lock());
+        assert!(job.lock().engine.is_some());
+        assert_eq!(job.lock().running, Want::Nothing);
+        assert_eq!(job.lock().running_battery, BatteryLook::BarGraph);
+        ask(&job, json!({"cmd": "keyboard", "hold": true, "pid": 42}));
+        assert!(job.lock().engine.is_none());
+        ask(&job, json!({"cmd": "keyboard", "hold": false, "audio": false}));
+        assert_eq!(job.lock().running_battery, BatteryLook::BarGraph);
+        assert!(job.lock().engine.is_some());
     }
 }
