@@ -102,6 +102,9 @@ mod counters;
 /// GPU load and names.
 #[cfg(windows)]
 mod gpu;
+/// GPU use and memory from the graphics kernel (D3DKMT statistics).
+#[cfg(windows)]
+mod kmt;
 /// The "now playing" song from Windows' media controls.
 #[cfg(windows)]
 mod media;

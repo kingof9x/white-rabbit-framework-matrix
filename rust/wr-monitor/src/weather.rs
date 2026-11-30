@@ -19,8 +19,11 @@ use wr_core::layout::App;
 
 use crate::background::OnceLog;
 
-/// How often the weather thread asks again.
+/// How often the weather thread asks again while it has no weather (start-up, or after a failure).
 pub const REFRESH: Duration = Duration::from_secs(30);
+/// How often it asks again once it has the weather. Weather services update every 15 minutes or so;
+/// asking every 30 s cost a web request (and its TLS memory) for nothing.
+pub const REFRESH_OK: Duration = Duration::from_secs(600);
 
 /// OpenWeather (needs an API key from the OPENWEATHER_API_KEY environment variable).
 const OPENWEATHER_HOST: &str = "https://api.openweathermap.org";
@@ -326,17 +329,24 @@ impl Client {
 ///
 /// Each call blocks for up to a few web requests. None when the weather can't be had; the failure
 /// is logged once (until it changes or works again).
-pub fn reader(settings: WeatherSettings) -> Box<dyn FnMut() -> Option<Weather>> {
-    let client = Client::new();
+///
+/// A new web client is made for each reading and dropped after it, so its connections and Windows'
+/// TLS buffers are given back in the ten minutes between readings. `interval` is set to
+/// [`REFRESH_OK`] after a reading that worked and to [`REFRESH`] after one that failed.
+pub fn reader(settings: WeatherSettings, interval: crate::background::Interval) -> Box<dyn FnMut() -> Option<Weather>> {
     let mut log = OnceLog::default();
-    Box::new(move || match client.weather(&settings) {
-        Ok(w) => {
-            log.ok("Getting the weather");
-            Some(w)
-        }
-        Err(e) => {
-            log.fail(format!("Error getting weather: {e}"));
-            None
-        }
+    Box::new(move || {
+        let (weather, wait) = match Client::new().weather(&settings) {
+            Ok(w) => {
+                log.ok("Getting the weather");
+                (Some(w), REFRESH_OK)
+            }
+            Err(e) => {
+                log.fail(format!("Error getting weather: {e}"));
+                (None, REFRESH)
+            }
+        };
+        *interval.lock().unwrap_or_else(|e| e.into_inner()) = wait;
+        weather
     })
 }

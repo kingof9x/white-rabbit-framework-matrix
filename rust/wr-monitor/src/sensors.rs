@@ -246,7 +246,9 @@ impl Readings for WindowsReadings {
         self.weather
             .entry(settings.key())
             .or_insert_with(|| {
-                Background::new("weather", crate::weather::REFRESH, None, move |_| crate::weather::reader(settings))
+                Background::new("weather", crate::weather::REFRESH, None, move |interval| {
+                    crate::weather::reader(settings, interval)
+                })
             })
             .get()
     }

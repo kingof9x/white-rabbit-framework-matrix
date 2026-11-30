@@ -44,6 +44,7 @@ windows = { version = "0.62", features = [
 wmi = "0.17"
 serde = { version = "1", features = ["derive"] }
 windows-sys = { version = "0.60", features = [
+    "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Devices_Communication",
