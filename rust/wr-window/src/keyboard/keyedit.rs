@@ -23,6 +23,7 @@
 use super::State;
 use crate::AppWindow;
 use crate::Kb as App;
+use crate::KeyBinding;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use wr_keyboard::deck::{Dev, PlacedKey};
 use wr_keyboard::effects::Rgb;
@@ -64,6 +65,11 @@ pub struct KeyEdit {
     combo_list_shown: bool,
     /// The start-at-sign-in value last passed to Windows, so it is only set again when it changes.
     last_autostart: Option<bool>,
+    /// The keys behind each row of the "Key:" list, and whether the macropad was in it when shown.
+    targets: Vec<(Dev, usize)>,
+    targets_with_pad: Option<bool>,
+    /// The key and view behind each row of "Your key bindings".
+    bindings: Vec<(Dev, usize, u8)>,
 }
 
 /// Tests for the small path helper (the rest needs a window and devices).
@@ -382,26 +388,62 @@ pub fn decorate(st: &State, placed: &mut [PlacedKey]) -> Vec<Rgb> {
         .collect()
 }
 
-/// The side card's title for a key: "Keyboard · Fn + Q", or the macropad's layer, row and column.
-/// The macropad is 4 keys wide, so row and column come from dividing the index by 4 (shown 1-based).
-fn key_name(st: &State, dev: Dev, key: usize) -> String {
+/// A key's name on the page, without the view: "F12 (Framework logo key)", "Q", "Space",
+/// "Macropad row 1, column 2". The top row says what each F-key does by default too, since the real
+/// caps show those pictures (F12's is the Framework logo).
+fn key_label(dev: Dev, key: usize) -> String {
     match dev {
         Dev::Keyboard => {
+            if key == 12 {
+                return "F12 (Framework logo key)".into();
+            }
+            if (1..=11).contains(&key) {
+                return format!("F{key} ({})", label(Board::Keyboard.default_code(0, key)));
+            }
             let d = &wr_keyboard::keys::keyboard_keys()[key];
-            let main = if d.main.is_empty() { "Space".to_string() } else { d.main.clone() };
-            if st.ke.kb_view == 1 {
-                format!("Keyboard · Fn + {main}")
+            if d.main.is_empty() {
+                "Space".into()
             } else {
-                format!("Keyboard · {main}")
+                d.main.clone()
             }
         }
-        Dev::Module => format!(
-            "Macropad · layer {} · row {}, column {}",
-            if st.ke.pad_view == 0 { "A" } else { "B" },
-            key / 4 + 1,
-            key % 4 + 1
-        ),
+        Dev::Module => format!("Macropad row {}, column {}", key / 4 + 1, key % 4 + 1),
     }
+}
+
+/// A key in one view: "Fn + Q", "F12 (Framework logo key)", "Macropad row 1, column 2, layer B".
+fn key_view_label(dev: Dev, key: usize, view: u8) -> String {
+    match (dev, view) {
+        (Dev::Keyboard, 0) => key_label(dev, key),
+        (Dev::Keyboard, _) => format!("Fn + {}", key_label(dev, key)),
+        (Dev::Module, v) => format!("{}, layer {}", key_label(dev, key), if v == 0 { "A" } else { "B" }),
+    }
+}
+
+/// Every key the "Key:" list offers: all keyboard keys, then the macropad's when it is the side module.
+fn targets(st: &State) -> Vec<(Dev, usize)> {
+    let mut out: Vec<(Dev, usize)> = (0..Board::Keyboard.key_count()).map(|k| (Dev::Keyboard, k)).collect();
+    if st.s.setup.side == SideModule::Macropad {
+        out.extend((0..Board::Macropad.key_count()).map(|k| (Dev::Module, k)));
+    }
+    out
+}
+
+/// Every changed key, per view, in key order: (device, key, view).
+fn bindings(st: &State) -> Vec<(Dev, usize, u8)> {
+    let mut out = vec![];
+    for dev in [Dev::Keyboard, Dev::Module] {
+        if let Some(km) = st.keymap(dev) {
+            for k in 0..km.board.key_count() {
+                for v in 0..2u8 {
+                    if km.is_changed(v, k) {
+                        out.push((dev, k, v));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Puts the selected key, the lists and the combos into the window.
@@ -417,11 +459,47 @@ pub fn push(app: &AppWindow, st: &mut State) {
     g.set_tray(st.s.tray);
     g.set_autostart(st.s.autostart_on());
 
+    // The "Key:" list (rebuilt only when the macropad comes or goes)
+    let with_pad = st.s.setup.side == SideModule::Macropad;
+    if st.ke.targets_with_pad != Some(with_pad) {
+        st.ke.targets = targets(st);
+        // Row 0 is the prompt; key rows start at 1
+        let names: Vec<SharedString> = std::iter::once("Pick a key…".to_string())
+            .chain(st.ke.targets.iter().map(|&(d, k)| {
+                if d == Dev::Module {
+                    key_label(d, k)
+                } else {
+                    format!("Keyboard: {}", key_label(d, k))
+                }
+            }))
+            .map(Into::into)
+            .collect();
+        g.set_key_targets(ModelRc::new(VecModel::from(names)));
+        st.ke.targets_with_pad = Some(with_pad);
+    }
+    g.set_key_target(st.ke.sel.and_then(|s| st.ke.targets.iter().position(|&t| t == s)).map_or(0, |i| i as i32 + 1));
+    g.set_key_is_pad(matches!(st.ke.sel, Some((Dev::Module, _))));
+
+    // "Your key bindings"
+    st.ke.bindings = bindings(st);
+    let rows: Vec<KeyBinding> = st
+        .ke
+        .bindings
+        .iter()
+        .map(|&(dev, key, view)| {
+            let km = st.keymap(dev).expect("listed keys have a keymap");
+            let code = km.code(view, key);
+            let does =
+                if code == KC_NO { "Nothing (turned off)".to_string() } else { st.key_long(km.effective(view, key)) };
+            KeyBinding { key: key_view_label(dev, key, view).into(), does: does.into() }
+        })
+        .collect();
+    g.set_key_bindings(ModelRc::new(VecModel::from(rows)));
+
     match st.ke.sel {
         None => g.set_key_selected(false),
         Some((dev, key)) => {
             g.set_key_selected(true);
-            g.set_key_title(key_name(st, dev, key).into());
             let board = board_of(dev);
             let view = st.view(dev);
             let mut note = String::new();
@@ -444,16 +522,18 @@ pub fn push(app: &AppWindow, st: &mut State) {
             let km = st.keymap(dev).cloned().unwrap_or_else(|| Keymap::defaults(board));
             let code = km.code(view, key);
             let effective = km.effective(view, key);
-            g.set_key_now(format!("Now: {}", st.key_long(effective)).into());
+            let now =
+                if km.code(view, key) == KC_NO { "nothing (turned off)".to_string() } else { st.key_long(effective) };
+            g.set_key_now(format!("{} does now: {now}", key_view_label(dev, key, view)).into());
             // The Framework default for this view's main layer; on the Fn view this is often
             // "see-through", which is described via the normal key's job.
             let default_layer = km.edit_layers(view, key)[0];
             let default = board.default_code(default_layer, key);
             g.set_key_default(
                 if default == KC_TRNS {
-                    format!("Framework default: same as without Fn ({})", label(km.code(0, key)))
+                    format!("Factory setting: same as without Fn ({})", label(km.code(0, key)))
                 } else {
-                    format!("Framework default: {}", label(default))
+                    format!("Factory setting: {}", label(default))
                 }
                 .into(),
             );
@@ -543,6 +623,39 @@ pub fn push(app: &AppWindow, st: &mut State) {
 /// A key on the picture was clicked: make it the one the side card edits.
 pub fn select(st: &mut State, dev: Dev, key: usize) {
     st.ke.sel = Some((dev, key));
+}
+
+/// A row of the "Key:" list was picked: edit that key (row 0 is the "Pick a key…" prompt).
+pub fn target_chosen(st: &mut State, index: i32) {
+    if index < 1 {
+        return;
+    }
+    if let Some(&(dev, key)) = st.ke.targets.get(index as usize - 1) {
+        st.ke.sel = Some((dev, key));
+    }
+}
+
+/// "Edit" on a row of "Your key bindings": pick that key and show its view.
+pub fn binding_edit(st: &mut State, index: i32) {
+    if let Some(&(dev, key, view)) = st.ke.bindings.get(index as usize) {
+        st.ke.sel = Some((dev, key));
+        view_chosen(st, if dev == Dev::Keyboard { 0 } else { 1 }, view as i32);
+    }
+}
+
+/// "Factory setting" on a row of "Your key bindings": that key, in that view, back to its default.
+pub fn binding_default(st: &mut State, index: i32) {
+    if let Some(&(dev, key, view)) = st.ke.bindings.get(index as usize) {
+        if let Some(km) = st.keymap(dev) {
+            let writes = km.writes(view, key, None);
+            st.engine.send(Command::SetKeys { kind: kind_of(dev), writes: writes.clone() });
+            if let Slot::Ready(d) = st.status.slot_mut(kind_of(dev)) {
+                if let Some(km) = d.keymap.as_mut() {
+                    km.apply(&writes);
+                }
+            }
+        }
+    }
 }
 
 /// The normal/Fn (keyboard, `which` 0) or layer A/B (macropad, `which` 1) switch moved. Out of range

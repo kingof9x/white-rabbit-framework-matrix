@@ -1,5 +1,11 @@
 // What the Rust side tells the window, and what the window asks of it, shared by every page.
 
+// One changed key on the Key mapping page's "Your key bindings" list.
+export struct KeyBinding {
+    key: string,       // "F12 (Framework logo key)", "Fn + Q", "Macropad layer B: row 1, column 2"
+    does: string,      // "Open Framework Control", "Ctrl+C", "Nothing (turned off)"
+}
+
 export struct DeviceRow {
     // "Keyboard", "Macropad"
     name: string,
@@ -174,7 +180,6 @@ export global Kb {
     callback fn-lock-chosen(bool);
     in-out property <int> keys-pad-view;    // 0 layer A, 1 layer B
     in property <bool> key-selected;
-    in property <string> key-title;
     in property <string> key-now;
     in property <string> key-default;
     in property <string> key-note;
@@ -201,6 +206,15 @@ export global Kb {
     in property <[string]> app-choices: ["Pick from your apps…"];
     pure callback app-choice-path(int) -> string;
     callback keys-reset();
+    // "Add or change a key binding": every key by name (keyboard, then the macropad's), the one picked
+    // (-1 none), and the list of changed keys with Edit / Factory setting per row
+    in property <[string]> key-targets;
+    in-out property <int> key-target: 0;
+    callback key-target-chosen(int);
+    in property <[KeyBinding]> key-bindings;
+    callback binding-edit(int);
+    callback binding-default(int);
+    in property <bool> key-is-pad;          // the picked key is on the macropad
 
     // Macropad corner combos
     in property <bool> combos-known;        // the macropad answered (new enough firmware)
