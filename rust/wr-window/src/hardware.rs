@@ -12,9 +12,11 @@
 //! thread-locals because Slint objects can't leave the UI thread; the one flag shared with the worker
 //! (`ASKING`) is an atomic. The list is built from what other parts of the window already show (the
 //! panel cards from `app.rs`, the keyboard page's device list), so this file talks to no hardware.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use wr_panel::placement::{self, Kind, Module, Placed};
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -25,6 +27,106 @@ thread_local! {
     static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The timer that drives the refreshes; kept here so it lives as long as the UI thread.
     static TIMER: slint::Timer = slint::Timer::default();
+    /// Where each module sits in the top row, from the last look at USB (see `placement.rs`).
+    static PLACED: RefCell<Vec<Placed>> = const { RefCell::new(Vec::new()) };
+    /// When USB was last looked at.
+    static LAST_SCAN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// How often USB is looked at for where the modules sit. Listing devices takes a few milliseconds.
+const SCAN_EVERY: Duration = Duration::from_secs(2);
+
+/// Framework's modules on USB with their USB positions. Away from Windows,
+/// WHITE_RABBIT_FAKE_PLACEMENT=COM4:panel:1-3.4,COM5:panel:1-3.5,kb:keyboard:1-3.1 makes them up
+/// (for screenshots and tests).
+fn usb_modules() -> Vec<Module> {
+    if let Ok(fake) = std::env::var("WHITE_RABBIT_FAKE_PLACEMENT") {
+        return fake
+            .split(',')
+            .filter_map(|item| {
+                let mut p = item.split(':');
+                let (id, kind, location) = (p.next()?, p.next()?, p.next()?);
+                let kind = match kind {
+                    "panel" => Kind::Panel,
+                    "keyboard" => Kind::Keyboard,
+                    "macropad" => Kind::Macropad,
+                    "numpad" => Kind::Numpad,
+                    _ => return None,
+                };
+                Some(Module { kind, id: id.to_string(), location: location.to_string() })
+            })
+            .collect();
+    }
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut out: Vec<Module> = crate::panels::list_ports()
+        .into_iter()
+        .filter(wr_panel::ports::is_led_matrix_port)
+        .filter_map(|p| Some(Module { kind: Kind::Panel, location: p.location?, id: p.device }))
+        .collect();
+    #[cfg(windows)]
+    for (pid, location) in wr_panel::winports::list_framework_usb() {
+        match Kind::from_pid(pid) {
+            Some(Kind::Panel) | None => {}
+            Some(kind) => out.push(Module { kind, id: format!("{kind:?}"), location }),
+        }
+    }
+    out
+}
+
+/// Looks at USB again if it is time, and keeps where everything sits.
+fn scan() {
+    if LAST_SCAN.get().is_some_and(|t| t.elapsed() < SCAN_EVERY) {
+        return;
+    }
+    LAST_SCAN.set(Some(Instant::now()));
+    let placed = placement::place(&usb_modules());
+    PLACED.with(|p| *p.borrow_mut() = placed);
+}
+
+/// Where the keyboard and the module beside it were found, for the keyboard pages' picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Detected {
+    /// How many single slots (LED Matrix or spacer) are left of the keyboard (0..=2).
+    pub kb_slot: u8,
+    /// The macropad or numpad is left of the keyboard; None when there is none.
+    pub module_left: Option<bool>,
+}
+
+/// What USB says about the keyboard's place; None until a keyboard has been found there.
+pub fn detected() -> Option<Detected> {
+    PLACED.with(|p| {
+        let p = p.borrow();
+        let kb = p.iter().find(|m| m.module.kind == Kind::Keyboard)?;
+        let module = p.iter().find(|m| matches!(m.module.kind, Kind::Macropad | Kind::Numpad));
+        // With no module beside it, everything before the keyboard is single slots, so its connector
+        // is also the number of single slots on its left.
+        Some(Detected { kb_slot: kb.slot.min(2) as u8, module_left: module.map(|m| m.slot < kb.slot) })
+    })
+}
+
+/// A panel's place among the panels, left to right (0 = the first), from USB; None when unknown.
+fn panel_order(device: &str) -> Option<usize> {
+    PLACED.with(|p| {
+        let p = p.borrow();
+        let mut panels: Vec<&Placed> = p.iter().filter(|m| m.module.kind == Kind::Panel).collect();
+        panels.sort_by_key(|m| m.slot);
+        panels.iter().position(|m| m.module.id.eq_ignore_ascii_case(device)).map(|i| i.min(1))
+    })
+}
+
+/// A panel's top-row connector from USB, if known.
+fn panel_slot(device: &str) -> Option<usize> {
+    PLACED.with(|p| {
+        p.borrow()
+            .iter()
+            .find(|m| m.module.kind == Kind::Panel && m.module.id.eq_ignore_ascii_case(device))
+            .map(|m| m.slot)
+    })
+}
+
+/// 0 for the first panel (drawn as "left"), 1 for the second: from USB if it knows, else from the card's label.
+fn panel_side(device: &str, label: &str) -> usize {
+    panel_order(device).unwrap_or(usize::from(side_of(label) == "right"))
 }
 
 /// One thing that is plugged in: its key in ORDER, then the row without its number.
@@ -53,14 +155,16 @@ fn found(app: &AppWindow) -> Vec<Found> {
     let kb = app.global::<Kb>();
     let mut out = vec![];
     for p in g.get_panels().iter() {
-        let side = side_of(&p.label);
+        let side = if panel_side(&p.device, &p.label) == 1 { "right" } else { "left" };
+        // Where it sits, from USB ("far left", "middle"...), else the monitor's left or right
+        let place = panel_slot(&p.device).map(placement::slot_name).unwrap_or(side);
         // "Showing the system monitor.  Firmware: 0.2.0" -> "COM4, firmware 0.2.0"
         let firmware = p.doing.split("Firmware: ").nth(1).map(|f| format!(", firmware {}", f.trim_end_matches('.')));
         out.push(Found {
             key: side.to_string(),
             row: HwRow {
                 order: "".into(),
-                name: format!("LED Matrix, {side}").into(),
+                name: format!("LED Matrix, {place}").into(),
                 detail: format!("{}{}", p.device, firmware.unwrap_or_default()).into(),
                 status: "Connected".into(),
                 ok: true,
@@ -82,7 +186,12 @@ fn found(app: &AppWindow) -> Vec<Found> {
                 _ => "Clear RGB keys",
             }
             .to_string(),
-            _ => (if kb.get_module_left() { "On the left" } else { "On the right" }).to_string(),
+            _ => match detected().and_then(|d| d.module_left) {
+                Some(left) => {
+                    (if left { "On the left of the keyboard" } else { "On the right of the keyboard" }).to_string()
+                }
+                None => (if kb.get_module_left() { "On the left" } else { "On the right" }).to_string(),
+            },
         };
         let kind = if name == "Keyboard" { "keyboard" } else { "macropad" };
         let name = match name.as_str() {
@@ -106,6 +215,8 @@ fn found(app: &AppWindow) -> Vec<Found> {
 
 /// Looks at what is plugged in and updates the list and the picture.
 pub fn refresh(app: &AppWindow) {
+    scan();
+    place_panels(app);
     let now = found(app);
     let order = ORDER.with(|o| {
         let mut o = o.borrow_mut();
@@ -134,6 +245,41 @@ pub fn refresh(app: &AppWindow) {
     if !h.get_rows().iter().eq(rows.iter().cloned()) {
         h.set_rows(ModelRc::new(VecModel::from(rows)));
     }
+}
+
+/// Puts the two panel pictures in the keyboard picture's single slots where the panels really are,
+/// as fractions of the picture's width (the slots' places come from the deck's shape).
+fn place_panels(app: &AppWindow) {
+    let h = app.global::<Hardware>();
+    let kb_slot = detected().map(|d| d.kb_slot).unwrap_or(1);
+    let setup = wr_keyboard::deck::Setup { side: wr_keyboard::keys::SideModule::None, kb_slot, ..Default::default() };
+    let shell = wr_keyboard::deck::shell(&setup);
+    let total = shell.size.0;
+    // The single slots' connectors, left to right: the ones before the keyboard, then after it
+    let kb = kb_slot as usize;
+    let singles: Vec<usize> = (0..kb).chain(kb + 3..5).collect();
+    // Each picture's slot: from USB, else the first single slot for the first panel and the last for the second
+    let spot = |which: usize| -> usize {
+        let device = app
+            .global::<App>()
+            .get_panels()
+            .iter()
+            .find(|p| panel_side(&p.device, &p.label) == which)
+            .map(|p| p.device.to_string());
+        device
+            .and_then(|d| panel_slot(&d))
+            .and_then(|slot| singles.iter().position(|s| *s == slot))
+            .unwrap_or(if which == 0 { 0 } else { 1 })
+            .min(shell.spacers.len().saturating_sub(1))
+    };
+    if let (Some(a), Some(b)) = (shell.spacers.get(spot(0)), shell.spacers.get(spot(1))) {
+        h.set_left_x(a.x / total);
+        h.set_right_x(b.x / total);
+        h.set_panel_y(a.y / total);
+        h.set_panel_w(a.w / total);
+        h.set_panel_h(a.h / total);
+    }
+    h.set_kb_x((shell.plates.first().map(|(r, _)| r.x + r.w / 2.0).unwrap_or(total / 2.0)) / total);
 }
 
 ///
@@ -186,7 +332,7 @@ fn show_frames(app: &AppWindow, frames: &serde_json::Map<String, serde_json::Val
     let mut wanted: [Option<String>; 2] = [None, None];
     for p in app.global::<App>().get_panels().iter() {
         // 0 for the left panel, 1 for the right; matched to the reply by port name, ignoring case (COM4/com4).
-        let side = usize::from(side_of(&p.label) == "right");
+        let side = panel_side(&p.device, &p.label);
         wanted[side] = frames
             .iter()
             .find(|(port, _)| port.eq_ignore_ascii_case(&p.device))

@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let mut s = Saved {
-            setup: Setup { kb: KbType::BlackRgb, side: SideModule::Numpad, module_left: true },
+            setup: Setup { kb: KbType::BlackRgb, side: SideModule::Numpad, module_left: true, kb_slot: 1 },
             ..Default::default()
         };
         s.join = false;
