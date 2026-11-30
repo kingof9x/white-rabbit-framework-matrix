@@ -1,0 +1,74 @@
+{
+ "commit": "b17871c8978a4c921aac468567516491863a70c0",
+ "date": "2026-11-30",
+ "crates": [
+  {
+   "crate": "wr-core",
+   "files": 33,
+   "lines": 11813,
+   "bytes": 2947288,
+   "skipped": []
+  },
+  {
+   "crate": "wr-panel",
+   "files": 11,
+   "lines": 2978,
+   "bytes": 718557,
+   "skipped": []
+  },
+  {
+   "crate": "wr-music",
+   "files": 11,
+   "lines": 3891,
+   "bytes": 942672,
+   "skipped": []
+  },
+  {
+   "crate": "wr-keyboard",
+   "files": 21,
+   "lines": 8757,
+   "bytes": 2132344,
+   "skipped": []
+  },
+  {
+   "crate": "wr-monitor",
+   "files": 30,
+   "lines": 9311,
+   "bytes": 2150032,
+   "skipped": []
+  },
+  {
+   "crate": "wr-window",
+   "files": 74,
+   "lines": 25586,
+   "bytes": 5711298,
+   "skipped": [
+    "ui/icons/app.png",
+    "ui/icons/arrow_swap.svg",
+    "ui/icons/arrow_sync.svg",
+    "ui/icons/arrow_undo.svg",
+    "ui/icons/chevron_right.svg",
+    "ui/icons/dark_theme.svg",
+    "ui/icons/desktop.svg",
+    "ui/icons/developer_board.svg",
+    "ui/icons/games.svg",
+    "ui/icons/grid.svg",
+    "ui/icons/heart.svg",
+    "ui/icons/home.svg",
+    "ui/icons/info.svg",
+    "ui/icons/key_edit.svg",
+    "ui/icons/keyboard.svg",
+    "ui/icons/math_formula.svg",
+    "ui/icons/music_note_2.svg",
+    "ui/icons/paint_brush.svg",
+    "ui/icons/play_circle.svg",
+    "ui/icons/rabbit.png",
+    "ui/icons/rename.svg",
+    "ui/icons/settings.svg",
+    "ui/icons/sparkle.svg",
+    "ui/icons/target_arrow.svg",
+    "ui/icons/text_line.svg"
+   ]
+  }
+ ]
+}

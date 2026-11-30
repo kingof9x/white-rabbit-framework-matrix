@@ -86,6 +86,9 @@ h2{font-size:32px;margin:0 0 10px;letter-spacing:-.01em}
 .flow span{color:var(--muted);font-size:14px}
 
 /* features */
+#deeper .hole{display:flex;justify-content:center;gap:7px;margin:0 0 24px}
+#deeper .hole i{width:9px;height:9px;border-radius:50%;background:var(--led)}
+#deeper .hole i:nth-child(n+4){opacity:.65}#deeper .hole i:nth-child(n+7){opacity:.3}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
 .card h3{margin:0 0 8px;font-size:18px;display:flex;align-items:center;gap:10px}
@@ -343,6 +346,18 @@ footer a{color:var(--muted)}
         <a class="btn primary" href="https://ko-fi.com/kingof9x">Support on Ko-fi</a>
         <a class="btn" href="https://community.frame.work/t/led-matrix-windows-app-white-rabbit/85889">Forum thread</a>
       </div>
+    </div>
+  </div>
+</section>
+
+<section id="deeper" class="dots" style="border-bottom:0;text-align:center">
+  <div class="wrap">
+    <div class="hole" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <p class="eyebrow">Still curious?</p>
+    <h2>Go deeper down the rabbit hole</h2>
+    <p class="sub" style="margin-left:auto;margin-right:auto">How does it actually work? Three levels down: the tour, a guide to reading the code yourself, and every line of it, one crate per page.</p>
+    <div class="btns" style="justify-content:center;margin:0">
+      <a class="btn primary" href="how-it-works.html">Go deeper down the rabbit hole &darr;</a>
     </div>
   </div>
 </section>
