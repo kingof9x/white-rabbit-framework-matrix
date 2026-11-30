@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The whole White Rabbit code</title>
+<meta name="description" content="Level 3 of how White Rabbit works: every Rust file in the app, one page per crate, made with Andrej Karpathy's rendergit. Search it all with Ctrl+F.">
+<meta property="og:title" content="The whole White Rabbit code: the bottom of the rabbit hole">
+<meta property="og:description" content="Every Rust file in White Rabbit on six searchable pages.">
+<meta property="og:image" content="site/screens/home.jpg">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Crect width='9' height='9' rx='2' fill='%23111'/%3E%3Cg fill='%23fff'%3E%3Ccircle cx='3' cy='2' r='.8'/%3E%3Ccircle cx='3' cy='3.5' r='.8'/%3E%3Ccircle cx='6' cy='2' r='.8'/%3E%3Ccircle cx='6' cy='3.5' r='.8'/%3E%3Ccircle cx='4.5' cy='6' r='1.8'/%3E%3C/g%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0c0d10; --bg2:#14161b; --card:#181b21; --line:#2a2e37;
+  --text:#eceef2; --muted:#9aa1ad; --led:#ffffff; --led-off:#262a31;
+  --accent:#f2f2f2; --accent-ink:#0c0d10; --link:#c9d4ff;
+  --radius:14px; --max:1100px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--link)}
+img{max-width:100%;display:block}
+.wrap{max-width:var(--max);margin:0 auto;padding:0 20px}
+code,kbd{font-family:ui-monospace,Consolas,monospace;font-size:.9em}
+kbd{background:var(--bg2);border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:1px 6px}
+
+/* nav */
+nav{position:sticky;top:0;z-index:10;background:rgba(12,13,16,.85);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:20px;height:58px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--text);text-decoration:none;white-space:nowrap}
+.brand svg{width:26px;height:26px}
+nav ul{display:flex;gap:18px;list-style:none;margin:0 0 0 auto;padding:0}
+nav ul a{color:var(--muted);text-decoration:none;font-size:15px}
+nav ul a:hover{color:var(--text)}
+.brand .sub{font-weight:400;opacity:.7;margin:0;color:inherit}
+@media (max-width:720px){nav ul li.opt{display:none}}
+@media (max-width:900px){.brand .sub{display:none}}
+
+/* LED dot texture */
+.dots{background-image:radial-gradient(circle,var(--led-off) 1.6px,transparent 2px);background-size:14px 14px}
+
+/* hero */
+.hero{padding:72px 0 56px;border-bottom:1px solid var(--line)}
+.hero .wrap{display:grid;grid-template-columns:1.3fr 1fr;gap:48px;align-items:center}
+@media (max-width:860px){.hero .wrap{grid-template-columns:1fr}.hero-art{order:-1}}
+.eyebrow{color:var(--muted);letter-spacing:.12em;text-transform:uppercase;font-size:13px;margin:0 0 12px}
+h1{font-size:clamp(36px,6vw,60px);line-height:1.05;margin:0 0 18px;letter-spacing:-.02em}
+.lead{font-size:19px;color:#cfd3da;margin:0 0 28px;max-width:34em}
+.btns{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:16px}
+.btn{display:inline-flex;align-items:center;gap:10px;padding:13px 20px;border-radius:10px;font-weight:600;text-decoration:none;border:1px solid var(--line);color:var(--text);background:var(--card)}
+.btn:hover{border-color:#4a505c}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn.primary:hover{background:#fff}
+.btn small{font-weight:400;opacity:.7}
+.fine{color:var(--muted);font-size:14px;margin:0}
+.hero-art{display:flex;justify-content:center;gap:18px}
+.hero-art figure{margin:0;text-align:center}
+.panelpair{border-radius:18px;background:#0a0b0d;padding:10px;box-shadow:0 0 0 1px var(--line),0 30px 80px -30px rgba(255,255,255,.15)}
+.panelpair img{width:240px;image-rendering:auto}
+.hero-art figcaption{color:var(--muted);font-size:13px;margin-top:10px}
+
+/* sections */
+section{padding:72px 0;border-bottom:1px solid var(--line)}
+h2{font-size:32px;margin:0 0 10px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:0 0 36px;max-width:44em}
+
+/* what's new */
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin:0 0 28px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+.stat b{display:block;font-size:40px;line-height:1.1;letter-spacing:-.02em}
+.stat span{color:var(--muted);font-size:14px}
+.stat.hi{border-color:#5a606c}
+.newlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px 28px;padding:0;margin:0;list-style:none}
+.newlist li{padding-left:18px;position:relative;color:#cfd3da}
+.newlist li::before{content:"";position:absolute;left:0;top:.65em;width:7px;height:7px;border-radius:50%;background:var(--led)}
+
+/* why */
+.why{display:grid;grid-template-columns:1fr 1fr;gap:28px;align-items:center}
+@media (max-width:820px){.why{grid-template-columns:1fr}}
+.why p{margin:0 0 14px;color:#cfd3da}
+.flow{display:flex;flex-direction:column;gap:10px}
+.flow div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+.flow b{display:block}
+.flow span{color:var(--muted);font-size:14px}
+
+/* features */
+#deeper .hole{display:flex;justify-content:center;gap:7px;margin:0 0 24px}
+#deeper .hole i{width:9px;height:9px;border-radius:50%;background:var(--led)}
+#deeper .hole i:nth-child(n+4){opacity:.65}#deeper .hole i:nth-child(n+7){opacity:.3}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:22px}
+.card h3{margin:0 0 8px;font-size:18px;display:flex;align-items:center;gap:10px}
+.card p{margin:0;color:var(--muted);font-size:15px}
+.ico{width:22px;height:22px;flex:none}
+
+/* gallery */
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+.tabs button{font:inherit;font-size:14px;background:var(--card);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 14px;cursor:pointer}
+.tabs button[aria-selected="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.shot{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:10px}
+.shot img{border-radius:8px;width:100%}
+.shot p{color:var(--muted);font-size:14px;margin:10px 6px 4px}
+
+/* panel gifs */
+.reel{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px}
+.reel figure{margin:0;background:#0a0b0d;border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.reel img{margin:0 auto;height:200px;width:auto}
+.reel figcaption{color:var(--muted);font-size:13px;margin-top:8px}
+.reel .tag{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#6f7682}
+
+/* install */
+.steps{counter-reset:s;list-style:none;padding:0;margin:0;display:grid;gap:14px;max-width:820px}
+.steps li{counter-increment:s;position:relative;padding:16px 18px 16px 62px;background:var(--card);border:1px solid var(--line);border-radius:12px}
+.steps li::before{content:counter(s);position:absolute;left:18px;top:14px;width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;display:grid;place-items:center}
+.downloads{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:0 0 32px}
+.dl{display:block;text-decoration:none;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.dl:hover{border-color:#4a505c}
+.dl b{display:block;font-family:ui-monospace,Consolas,monospace;font-size:15px}
+.dl span{color:var(--muted);font-size:14px}
+
+/* faq */
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:10px;max-width:820px}
+summary{cursor:pointer;font-weight:600}
+details p{color:#cfd3da;margin:10px 0 0}
+
+/* support */
+.support{display:flex;flex-wrap:wrap;gap:14px;align-items:center;justify-content:space-between;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:26px}
+.support p{margin:0;color:#cfd3da;max-width:36em}
+
+footer{padding:36px 0 48px;color:var(--muted);font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-between}
+footer a{color:var(--muted)}
+
+/* how-it-works page */
+.depth{position:fixed;right:14px;top:50%;transform:translateY(-50%);display:flex;flex-direction:column;gap:7px;z-index:5}
+.depth a{width:7px;height:7px;border-radius:50%;background:var(--led-off);display:block}
+.depth a.on{background:var(--led)}
+@media (max-width:1180px){.depth{display:none}}
+.level{padding:64px 0}
+.levelbody{display:grid;gap:28px;align-items:start;grid-template-columns:1.6fr 1fr}
+@media (max-width:860px){.levelbody{grid-template-columns:1fr}}
+figure.graphic{margin:6px 0 30px;padding:0}
+figure.graphic img{display:block;width:100%;height:auto;border-radius:12px}
+.levelbody p{color:#cfd3da;margin:0 0 16px;max-width:42em}
+.analogy{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+.analogy b{font-family:ui-monospace,Consolas,monospace;font-size:13px;color:var(--link);margin-right:8px}
+.deeper{margin-top:26px;background:transparent;border:0;padding:0;max-width:none}
+.deeper>summary{list-style:none;display:inline-flex;align-items:center;gap:12px;padding:12px 20px;border-radius:10px;background:var(--accent);color:var(--accent-ink);font-weight:600}
+.deeper>summary::-webkit-details-marker{display:none}
+.deeper>summary::after{content:"\2193";font-weight:700}
+.deeper[open]>summary::after{content:"\2191"}
+.deeper>summary small{font-weight:400;opacity:.65}
+@media (max-width:600px){.deeper>summary small{display:none}}
+.deep{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;margin-top:16px}
+.deep h3{margin:0 0 10px;font-size:22px}
+.deep>p{color:#cfd3da;margin:0 0 18px;max-width:48em}
+.codewrap{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:22px;align-items:start}
+@media (max-width:900px){.codewrap{grid-template-columns:1fr}}
+figure.code{margin:0 0 16px;background:#0a0b0d;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+figure.code figcaption{font-family:ui-monospace,Consolas,monospace;font-size:12px;color:var(--muted);padding:10px 14px;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px}
+figure.code figcaption span{color:var(--text)}
+figure.code figcaption small{color:var(--muted);margin-left:8px}
+figure.code figcaption a{color:var(--link);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;white-space:nowrap}
+figure.code.real pre{max-height:560px;overflow:auto}
+.ln em{display:inline-block;width:38px;margin-left:-6px;margin-right:4px;text-align:right;color:#4b515c;font-style:normal;user-select:none;-webkit-user-select:none}
+figure.code.real .ln{padding-left:0}
+figure.code.real .ln i{position:static;display:inline-block;width:16px;height:16px;line-height:16px;text-align:center;vertical-align:top;margin:2px 8px 0 0;font-size:10px}
+figure.code.real .ln i:empty{background:none}
+p.look{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin:22px 0 12px}
+.deep ol.points{grid-template-columns:repeat(auto-fill,minmax(240px,1fr));margin-bottom:22px}
+figure.code pre{margin:0;padding:12px 14px 14px 6px;overflow-x:auto;font:13px/1.55 ui-monospace,Consolas,monospace;color:var(--text)}
+.ln{display:block;white-space:pre;position:relative;padding-left:28px}
+.ln i{position:absolute;left:0;top:1px;display:grid;place-items:center;width:18px;height:18px;border-radius:50%;font:700 11px/1 system-ui,sans-serif;font-style:normal}
+.ln i:not(:empty){background:var(--accent);color:var(--accent-ink)}
+.k{color:var(--link);font-weight:600}.s{color:#e4d9b4}.c{color:#6f7682}
+ol.points{list-style:none;counter-reset:p;margin:0;padding:0;display:grid;gap:14px}
+ol.points li{counter-increment:p;position:relative;padding-left:34px}
+ol.points li::before{content:counter(p);position:absolute;left:0;top:1px;width:22px;height:22px;border-radius:50%;background:var(--accent);color:var(--accent-ink);font-weight:700;font-size:12px;display:grid;place-items:center}
+ol.points b{display:block}
+ol.points span{color:var(--muted);font-size:14px}
+ol.frame{list-style:none;counter-reset:f;padding:0;margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px}
+ol.frame li{counter-increment:f;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+ol.frame li b::before{content:counter(f) "  ";color:var(--muted)}
+ol.frame b{display:block}
+ol.frame code{color:var(--muted);font-size:12px}
+.crates{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:16px}
+.crates div{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.crates div.hi{border-color:#5a606c}
+.crates span{display:block;color:var(--muted);font-size:14px}
+.exchange{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:16px}
+@media (max-width:700px){.exchange{grid-template-columns:1fr}}
+.exchange div{background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.exchange pre{margin:8px 0 0;font:13px/1.5 ui-monospace,Consolas,monospace;color:#e4d9b4;white-space:pre-wrap}
+table.phrase{width:100%;border-collapse:collapse;font-size:14px}
+table.phrase th{text-align:left;color:var(--muted);font-weight:600;padding:8px 10px;border-bottom:1px solid var(--line)}
+table.phrase td{padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+table.phrase td:first-child{font-family:ui-monospace,Consolas,monospace;color:var(--link);white-space:nowrap}
+table.phrase td:last-child{font-family:ui-monospace,Consolas,monospace;color:#e4d9b4}
+.tablewrap{overflow-x:auto}
+.bottom .grid .card a{color:var(--text)}
+a.card.nextlevel{display:block;color:var(--text);text-decoration:none;transition:border-color .15s}
+a.card.nextlevel:hover{border-color:#5a606c}
+a.card.nextlevel .eyebrow{margin:0 0 6px}
+a.card.nextlevel .go{display:inline-block;margin-top:10px;font-weight:600;color:var(--link)}
+
+.cratecard{display:flex;flex-direction:column;gap:8px;text-decoration:none;color:var(--text);transition:border-color .15s}
+.cratecard:hover{border-color:#5a606c}
+.cratecard .eyebrow{margin:0}
+.cratecard h3{margin:0}.cratecard h3 code{color:var(--link);font-size:20px}
+.cratecard .nums{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--muted);font-size:14px;margin-top:4px}
+.cratecard .nums b{color:var(--text)}
+.cratecard p.try{font-size:13px;margin-top:auto;padding-top:6px}
+.cratecard p.try code{background:var(--bg2);border:1px solid var(--line);border-radius:5px;padding:0 5px;color:#e4d9b4;white-space:nowrap}
+.howto{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.howto div{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:18px}
+.howto b{display:block;margin-bottom:6px}
+.howto span{color:var(--muted);font-size:15px}
+.hole{display:flex;justify-content:center;gap:7px;margin:0 0 26px}
+.hole i{width:9px;height:9px;border-radius:50%;background:var(--led)}
+.hole i:nth-child(n+4){opacity:.7}.hole i:nth-child(n+7){opacity:.4}.hole i:nth-child(n+10){opacity:.15}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="brand" href="index.html">
+      <svg viewBox="0 0 9 9" aria-hidden="true"><rect width="9" height="9" rx="2" fill="#1d2027"/><g fill="#fff"><circle cx="3" cy="2" r=".8"/><circle cx="3" cy="3.5" r=".8"/><circle cx="6" cy="2" r=".8"/><circle cx="6" cy="3.5" r=".8"/><circle cx="4.5" cy="6" r="1.8"/></g></svg>
+      White Rabbit <span class="sub">- The whole code</span>
+    </a>
+    <ul>
+      <li class="opt"><a href="how-it-works.html">Level 1</a></li>
+      <li><a href="reading-the-code.html">Level 2</a></li>
+      <li><a href="index.html">Home</a></li>
+      <li class="opt"><a href="https://github.com/kingof9x/white-rabbit-framework-matrix">GitHub</a></li>
+    </ul>
+  </div>
+</nav>
+
+<header class="hero dots" id="top">
+  <div class="wrap" style="grid-template-columns:1fr">
+    <div>
+      <p class="eyebrow">Level 3 · The bottom of the hole</p>
+      <h1>The whole code. No folders.</h1>
+      <p class="lead">Every Rust file in White Rabbit, flattened onto six long pages, one per crate: 180 files and 62,336 lines. No clicking through folders: open a crate, press Ctrl+F, and search all of it at once.</p>
+      <div class="btns">
+        <a class="btn primary" href="#crates">Pick a crate</a>
+        <a class="btn" href="code/wr-panel.html">Start with the smallest: wr-panel</a>
+      </div>
+      <p class="fine">Made with <a href="https://github.com/karpathy/rendergit">rendergit</a> by Andrej Karpathy, from commit <a href="https://github.com/kingof9x/white-rabbit-framework-matrix/tree/b17871c8978a4c921aac468567516491863a70c0"><code>b17871c</code></a> (2026-11-30). The pages are big (up to 6 MB), so give the larger ones a moment to load.</p>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<section id="crates">
+  <div class="wrap">
+    <p class="eyebrow">The six crates</p>
+    <h2>Pick one and dig</h2>
+    <p class="sub">Each card opens one crate's whole code. The searches at the bottom of each card land on code you met in level 1.</p>
+    <div class="grid">
+      <a class="card cratecard" href="code/wr-core.html">
+        <p class="eyebrow">The drawing</p>
+        <h3><code>wr-core</code></h3>
+        <p>Every app, effect and animation, the layout file and settings.</p>
+        <div class="nums"><span><b>33</b> files</span><span><b>11,813</b> lines</span><span><b>2.9</b> MB page</span></div>
+        <p class="try">Try Ctrl+F: <code>fn draw_memory</code> <code>struct Grid</code> <code>golden</code></p>
+      </a>
+      <a class="card cratecard" href="code/wr-panel.html">
+        <p class="eyebrow">Talking to the panels</p>
+        <h3><code>wr-panel</code></h3>
+        <p>The bytes, finding the ports, one drawing thread per panel. The smallest crate: a good first read.</p>
+        <div class="nums"><span><b>11</b> files</span><span><b>2,978</b> lines</span><span><b>0.7</b> MB page</span></div>
+        <p class="try">Try Ctrl+F: <code>frame_commands</code> <code>fn discover</code> <code>RESEND_UNCHANGED</code></p>
+      </a>
+      <a class="card cratecard" href="code/wr-music.html">
+        <p class="eyebrow">The audio visualizer</p>
+        <h3><code>wr-music</code></h3>
+        <p>Capturing the sound, the FFT and the 22 looks.</p>
+        <div class="nums"><span><b>11</b> files</span><span><b>3,891</b> lines</span><span><b>0.9</b> MB page</span></div>
+        <p class="try">Try Ctrl+F: <code>band_db</code> <code>FFT_SIZE</code> <code>loopback</code></p>
+      </a>
+      <a class="card cratecard" href="code/wr-keyboard.html">
+        <p class="eyebrow">Keyboard and macropad</p>
+        <h3><code>wr-keyboard</code></h3>
+        <p>The raw HID protocol, effects and the lighting engine.</p>
+        <div class="nums"><span><b>21</b> files</span><span><b>8,757</b> lines</span><span><b>2.1</b> MB page</span></div>
+        <p class="try">Try Ctrl+F: <code>encode_frame</code> <code>FRAME_LEDS_PER_MSG</code> <code>set_fn_lock</code></p>
+      </a>
+      <a class="card cratecard" href="code/wr-monitor.html">
+        <p class="eyebrow">WhiteRabbit.exe</p>
+        <h3><code>wr-monitor</code></h3>
+        <p>The always-on part: tray, main loop, Windows readings and the named pipe.</p>
+        <div class="nums"><span><b>30</b> files</span><span><b>9,311</b> lines</span><span><b>2.2</b> MB page</span></div>
+        <p class="try">Try Ctrl+F: <code>pub fn run</code> <code>WM_POWERBROADCAST</code> <code>&quot;brightness&quot; =&gt;</code></p>
+      </a>
+      <a class="card cratecard" href="code/wr-window.html">
+        <p class="eyebrow">WhiteRabbitWindow.exe</p>
+        <h3><code>wr-window</code></h3>
+        <p>Every page of the settings window: the .slint files are the look, the .rs files the behaviour.</p>
+        <div class="nums"><span><b>74</b> files</span><span><b>25,586</b> lines</span><span><b>5.7</b> MB page</span></div>
+        <p class="try">Try Ctrl+F: <code>on_brightness_changed</code> <code>pub fn flash</code> <code>Slider</code></p>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <p class="eyebrow">Using the pages</p>
+    <h2>Three ways to read a whole crate</h2>
+    <div class="howto">
+      <div><b>Search it</b><span>Ctrl+F finds a name everywhere it's used, across every file of the crate. Faster than GitHub's search and no sign-in needed.</span></div>
+      <div><b>Skim it</b><span>The list on the left jumps to any file. Each file starts with its //! header comment, so reading just the headers is a quick tour.</span></div>
+      <div><b>Ask an AI about it</b><span>The LLM button at the top swaps to the same code as plain text. Copy it all into Claude or ChatGPT and ask "how does the panel know it's the left one?". That's what rendergit was made for.</span></div>
+    </div>
+    <p class="fine" style="margin-top:18px">The panel firmware lives in its own project, <a href="https://github.com/kingof9x/inputmodule-rs">inputmodule-rs</a>. These pages are a snapshot; <code>scripts/render_whole_code.py</code> refreshes them after the code changes.</p>
+  </div>
+</section>
+
+<section class="bottom" id="bottom" style="border-bottom:0">
+  <div class="wrap" style="text-align:center">
+    <div class="hole" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <p class="eyebrow">The very bottom</p>
+    <h2>That's it. There's no level 4.</h2>
+    <p class="sub" style="margin-left:auto;margin-right:auto">You've gone from the lights on the panels all the way down to every line of code behind them. Well done. Time to climb back out.</p>
+    <div class="btns" style="justify-content:center">
+      <a class="btn primary" href="index.html">Climb back out</a>
+      <a class="btn" href="reading-the-code.html">Up to level 2</a>
+      <a class="btn" href="how-it-works.html">Up to level 1</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>White Rabbit by <a href="https://github.com/kingof9x">kingof9x</a> · MIT license · Not made or endorsed by Framework Computer. rendergit by Andrej Karpathy (0BSD).</span>
+    <span><a href="index.html">Home</a> · <a href="how-it-works.html">How it works</a> · <a href="https://github.com/kingof9x/white-rabbit-framework-matrix">Source</a> · <a href="https://github.com/kingof9x/white-rabbit-framework-matrix/issues">Report a bug</a></span>
+  </div>
+</footer>
+</body>
+</html>
