@@ -908,6 +908,13 @@ fn tick(app: &AppWindow, st: &mut State) {
             }
         }
     }
+    // Nothing beside the keyboard: once the keyboard has been found (so USB has been looked at), a
+    // macropad or numpad that isn't plugged in is taken off the picture, rather than the last one
+    // staying there. The slots beside the keyboard then show the LED panels.
+    if detected.is_none() && !matches!(status.keyboard, Slot::Missing) && st.s.setup.side != SideModule::None {
+        st.s.setup.side = SideModule::None;
+        adopted_any = true;
+    }
     // Remember clear / black / white per keyboard (by its serial number).
     // The firmware can't tell clear, black and white keyboards apart, so the person says once in
     // Setup and the answer is remembered by the keyboard's USB serial number.
