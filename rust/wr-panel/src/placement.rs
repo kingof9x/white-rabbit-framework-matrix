@@ -1,10 +1,13 @@
 //! Where each input module sits in the Framework 16's top row, worked out from USB.
 //!
 //! The top row has five connectors, left to right. A LED Matrix (or a spacer) takes one, the RGB
-//! macropad or the numpad two, and the keyboard three. Every connector is its own port on the input
-//! deck's USB hub, so each module shows up on the port of the connector it is plugged into, and the
-//! hub port numbers follow the connectors from left to right. That means sorting the modules by their
-//! USB position gives their order across the deck, and from the order and the widths, the connector
+//! macropad or the numpad two, and the keyboard three. Every connector is its own USB port, so each
+//! module shows up on the port of the connector it is plugged into. The ports sit on two USB hubs:
+//! the left side of the deck on root port 4 (`1-4.x`), the right side on root port 3 (`1-3.x`), with
+//! the hub ports counting up from left to right on each (measured on Callum's Framework 16,
+//! 2026-11-30: keyboard on the left at `1-4.2`, LED panels at `1-3.2` and `1-3.3`; with the keyboard
+//! in the middle, the led-matrix README's example has the panels at `1-4.2` and `1-3.3`). So sorting the modules by hub (4 before 3),
+//! then port, gives their order across the deck, and from the order and the widths, the connector
 //! each one starts at.
 //!
 //! Spacers have no USB, so a layout with a spacer is ambiguous on its own; [`SLOT_PORTS`] (hub port
@@ -55,7 +58,10 @@ pub struct Module {
 /// Hub port of each top-row connector, left to right, once measured on a real laptop; empty until
 /// then. With it, a module's connector is read straight off its port, so layouts with spacers come
 /// out right too.
-pub const SLOT_PORTS: &[(&str, usize)] = &[];
+pub const SLOT_PORTS: &[(&str, usize)] = &[("1-4.2", 0), ("1-3.2", 3), ("1-3.3", 4)];
+
+/// The deck's USB hubs, left to right.
+const HUBS_LEFT_TO_RIGHT: [&str; 2] = ["1-4", "1-3"];
 
 /// A module and the connector (0..=4, left to right) it starts at.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,8 +76,14 @@ fn position(location: &str) -> &str {
 }
 
 /// A USB position as numbers to sort by: `1-3.2` -> [1, 3, 2]. Text that isn't a number sorts last.
-fn sort_key(location: &str) -> Vec<u32> {
-    position(location).split(['-', '.']).map(|p| p.parse().unwrap_or(u32::MAX)).collect()
+fn sort_key(location: &str) -> (usize, Vec<u32>) {
+    let pos = position(location);
+    // The hub's place across the deck; an unknown hub sorts after the known ones.
+    let hub = HUBS_LEFT_TO_RIGHT
+        .iter()
+        .position(|h| pos.strip_prefix(h).is_some_and(|rest| rest.starts_with('.')))
+        .unwrap_or(HUBS_LEFT_TO_RIGHT.len());
+    (hub, pos.split(['-', '.']).map(|p| p.parse().unwrap_or(u32::MAX)).collect())
 }
 
 /// The connector a position is known to be, from [`SLOT_PORTS`].
@@ -219,5 +231,26 @@ mod tests {
         assert_eq!(Kind::from_pid(0x13), Some(Kind::Macropad));
         assert_eq!(Kind::from_pid(0x18), Some(Kind::Keyboard));
         assert_eq!(Kind::from_pid(0x99), None);
+    }
+
+    /// Callum's laptop, 2026-11-30: keyboard on the left, both panels to its right.
+    #[test]
+    fn callums_laptop_keyboard_left_panels_right() {
+        let found = [
+            m(Kind::Panel, "COM5", "1-3.3:x.0"),
+            m(Kind::Panel, "COM4", "1-3.2:x.0"),
+            m(Kind::Keyboard, "kb", "1-4.2"),
+        ];
+        assert_eq!(slots(&place(&found)), [("kb", 0), ("COM4", 3), ("COM5", 4)]);
+        // Without the table, the hub order alone gets it right too
+        assert_eq!(slots(&place_with(&found, &[])), [("kb", 0), ("COM4", 3), ("COM5", 4)]);
+    }
+
+    /// The keyboard in the middle: the panels on the far left (left hub) and far right (right hub).
+    #[test]
+    fn keyboard_in_the_middle_across_both_hubs() {
+        let found =
+            [m(Kind::Panel, "R", "1-3.3:x.0"), m(Kind::Panel, "L", "1-4.2:x.0"), m(Kind::Keyboard, "kb", "1-4.3")];
+        assert_eq!(slots(&place_with(&found, &[])), [("L", 0), ("kb", 1), ("R", 4)]);
     }
 }
