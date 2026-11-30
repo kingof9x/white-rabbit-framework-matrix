@@ -50,9 +50,23 @@ fn pick_session(manager: &Manager) -> Option<Session> {
 ///
 /// The app is the session's AppUserModelId (e.g. "Spotify.exe"). With no session at all, everything is
 /// empty. Errors come from WinRT (e.g. the media service not running) and are logged by the caller.
-fn read() -> windows::core::Result<(Media, String, Option<IRandomAccessStreamReference>)> {
-    let manager = Manager::RequestAsync()?.join()?;
-    let Some(session) = pick_session(&manager) else { return Ok((Media::default(), String::new(), None)) };
+///
+/// The session manager is asked for once and kept in `manager` (asking for a new one every second
+/// cost a round trip to Windows' media service each time); after an error it is asked for again.
+fn read(manager: &mut Option<Manager>) -> windows::core::Result<(Media, String, Option<IRandomAccessStreamReference>)> {
+    if manager.is_none() {
+        *manager = Some(Manager::RequestAsync()?.join()?);
+    }
+    let result = read_from(manager.as_ref().expect("set above"));
+    if result.is_err() {
+        *manager = None;
+    }
+    result
+}
+
+/// `read` with the session manager in hand.
+fn read_from(manager: &Manager) -> windows::core::Result<(Media, String, Option<IRandomAccessStreamReference>)> {
+    let Some(session) = pick_session(manager) else { return Ok((Media::default(), String::new(), None)) };
     let props = session.TryGetMediaPropertiesAsync()?.join()?;
     let media = Media {
         title: props.Title().map(|s| s.to_string()).unwrap_or_default(),
@@ -143,8 +157,9 @@ pub fn reader() -> Box<dyn FnMut() -> NowPlaying> {
     // (app, playing, song) last logged, so the log gets one line per change rather than per second.
     let mut seen: Option<(String, bool, String)> = None;
     let mut log = OnceLog::default();
+    let mut manager: Option<Manager> = None;
     Box::new(move || {
-        let (mut media, app, picture) = match read() {
+        let (mut media, app, picture) = match read(&mut manager) {
             Ok(r) => {
                 log.ok("Now playing: reading what is playing");
                 r

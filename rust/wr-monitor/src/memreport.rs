@@ -130,8 +130,27 @@ pub fn run(seconds: u64) -> i32 {
     let _ = wr_keyboard::device::any_present();
     settle(&mut r, "looking for a keyboard (HID list)");
 
+    // The sysinfo parts one by one, PDH (performance counters) on its own first.
+    // SAFETY: opens an empty PDH query, which stays open (as the monitor's would).
+    unsafe {
+        let mut q = std::ptr::null_mut();
+        windows_sys::Win32::System::Performance::PdhOpenQueryW(std::ptr::null(), 0, &mut q);
+    }
+    settle(&mut r, "PDH (performance counters) loaded");
+    let _cores = sysinfo::System::physical_core_count();
+    settle(&mut r, "sysinfo: physical core count");
+    let cpu_only = sysinfo::RefreshKind::nothing().with_cpu(sysinfo::CpuRefreshKind::nothing().with_cpu_usage());
+    let mut s1 = sysinfo::System::new_with_specifics(cpu_only);
+    settle(&mut r, "sysinfo: CPU (PDH idle-time counters)");
+    s1.refresh_cpu_usage();
+    settle(&mut r, "sysinfo: CPU read once");
+    let _d = sysinfo::Disks::new_with_refreshed_list_specifics(sysinfo::DiskRefreshKind::nothing().with_io_usage());
+    settle(&mut r, "sysinfo: disks");
+    let _n = sysinfo::Networks::new_with_refreshed_list();
+    settle(&mut r, "sysinfo: network adapters");
+
     let mut readings = WindowsReadings::new();
-    settle(&mut r, "sysinfo (CPU, disks, network)");
+    settle(&mut r, "the monitor's readings (all of the above)");
 
     let once = |readings: &mut WindowsReadings| {
         readings.cpu_cores();
@@ -204,13 +223,15 @@ pub fn run(seconds: u64) -> i32 {
         Box::new(move || brightness.get()),
         source,
     );
-    let until = Instant::now() + Duration::from_secs(seconds / 2);
+    let started = Instant::now();
     let start = r.last;
-    while Instant::now() < until {
-        let wait = monitor.step();
-        std::thread::sleep(wait);
+    for quarter in 1..=4u64 {
+        while started.elapsed() < Duration::from_secs(seconds * quarter / 8) {
+            let wait = monitor.step();
+            std::thread::sleep(wait);
+        }
+        r.line(&format!("main loop, bundled layout, {} s", seconds * quarter / 8));
     }
-    r.line(&format!("main loop, bundled layout, {} s", seconds / 2));
     println!("  (grew {:.0} KB)", kb(r.last) - kb(start));
     keyboard.stop();
     0
