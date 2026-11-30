@@ -59,19 +59,25 @@ component ComboRow inherits HorizontalLayout {
 export component KbKeysPage inherits VerticalLayout {
     spacing: 12px;
     // Which layer the picture above shows: a view only, it changes nothing on the keyboard
-    HorizontalLayout {
-        spacing: 16px;
-        alignment: start;
-        Body { text: "Picture shows keys:"; vertical-alignment: center; color: Theme.text2; }
-        RadioButton { text: "Pressed on their own"; checked: Kb.keys-kb-view == 0; clicked => { Kb.keys-view-chosen(0, 0); } }
-        RadioButton { text: "With Fn held"; checked: Kb.keys-kb-view == 1; clicked => { Kb.keys-view-chosen(0, 1); } }
-        if Kb.side == 1: Body { text: "   Macropad:"; vertical-alignment: center; color: Theme.text2; }
-        if Kb.side == 1: RadioButton { text: "A: MIDI notes"; checked: Kb.keys-pad-view == 0; clicked => { Kb.keys-view-chosen(1, 0); } }
-        if Kb.side == 1: RadioButton { text: "B: Numpad"; checked: Kb.keys-pad-view == 1; clicked => { Kb.keys-view-chosen(1, 1); } }
+    Card {
+        icon: @image-url("../icons/keyboard.svg");
+        title: "Keyboard picture shows";
+        help: "What the keys in the picture above do: pressed on their own, or with Fn held. This only changes the picture.";
+        HorizontalLayout {
+            spacing: 16px;
+            RadioButton { text: "On their own"; checked: Kb.keys-kb-view == 0; clicked => { Kb.keys-view-chosen(0, 0); } }
+            RadioButton { text: "With Fn held"; checked: Kb.keys-kb-view == 1; clicked => { Kb.keys-view-chosen(0, 1); } }
+        }
     }
-    Status {
-        text: "Click a key in the picture to change it. The top row's caps show the shortcut, with its F-key above it (F12 is the Frmwk key). Changes are saved on the device right away, and work on any computer.";
-        wrap: word-wrap;
+    if Kb.side == 1: Card {
+        icon: @image-url("../icons/grid.svg");
+        title: "Macropad picture shows";
+        help: "The macropad's two layers. The top combo switches between them. This only changes the picture.";
+        HorizontalLayout {
+            spacing: 16px;
+            RadioButton { text: "A: MIDI notes"; checked: Kb.keys-pad-view == 0; clicked => { Kb.keys-view-chosen(1, 0); } }
+            RadioButton { text: "B: Numpad"; checked: Kb.keys-pad-view == 1; clicked => { Kb.keys-view-chosen(1, 1); } }
+        }
     }
     if Kb.kb-present: Card {
         icon: @image-url("../icons/keyboard.svg");
@@ -86,14 +92,39 @@ export component KbKeysPage inherits VerticalLayout {
         }
         if Kb.fn-lock < 0: Button { text: "Update firmware"; clicked => { Kb.page = "firmware"; } }
     }
-    if Kb.key-selected: Group {
-        title: Kb.key-title;
-        help: Kb.key-now;
-        if Kb.key-editable: VerticalLayout {
+    Group {
+        title: "Add or change a key binding";
+        help: "Pick a key from the list (or click it in the picture above), then choose what it does. Changes are saved on the device right away and work on any computer.";
+        HorizontalLayout {
+            spacing: 12px;
+            Body { text: "Key:"; vertical-alignment: center; width: 50px; }
+            ComboBox {
+                horizontal-stretch: 2;
+                model: Kb.key-targets;
+                current-index <=> Kb.key-target;
+                selected => { Kb.key-target-chosen(self.current-index); }
+            }
+            Body { text: "When:"; vertical-alignment: center; }
+            if !Kb.key-is-pad: ComboBox {
+                horizontal-stretch: 1;
+                model: ["Pressed on its own", "With Fn held"];
+                current-index: Kb.keys-kb-view;
+                selected => { Kb.keys-view-chosen(0, self.current-index); }
+            }
+            if Kb.key-is-pad: ComboBox {
+                horizontal-stretch: 1;
+                model: ["Layer A (MIDI notes)", "Layer B (numpad)"];
+                current-index: Kb.keys-pad-view;
+                selected => { Kb.keys-view-chosen(1, self.current-index); }
+            }
+        }
+        if !Kb.key-selected: Hint { text: "Pick a key in the Key list, or click one in the picture above, to see what it does and change it."; }
+        if Kb.key-selected: Text { text: Kb.key-now; color: Theme.text; font-size: Theme.body; font-weight: 600; wrap: word-wrap; }
+        if Kb.key-selected && Kb.key-editable: VerticalLayout {
             spacing: 8px;
             RadioButton { text: Kb.key-default; checked: Kb.key-kind == 0; clicked => { Kb.key-kind-chosen(0); } }
             RadioButton { text: "Nothing (turned off)"; checked: Kb.key-kind == 1; clicked => { Kb.key-kind-chosen(1); } }
-            RadioButton { text: "A key"; checked: Kb.key-kind == 2; clicked => { Kb.key-kind-chosen(2); } }
+            RadioButton { text: "A key or shortcut (like Ctrl+C)"; checked: Kb.key-kind == 2; clicked => { Kb.key-kind-chosen(2); } }
             if Kb.key-kind == 2: VerticalLayout {
                 padding-left: 30px;
                 spacing: 8px;
@@ -118,14 +149,36 @@ export component KbKeysPage inherits VerticalLayout {
                 AppPath { path <=> Kb.key-app; edited(t) => { Kb.key-app-edited(t); } browse => { Kb.key-app-browse(); } }
                 Hint { text: "Pick from the list (Framework Control and White Rabbit are at the top), or Browse for any program. Works while White Rabbit is running in the notification area, where it waits when you close the window and starts with Windows."; }
             }
+            HorizontalLayout {
+                alignment: start;
+                Button { text: "Back to factory setting"; enabled: Kb.key-kind != 0; clicked => { Kb.key-kind-chosen(0); } }
+            }
         }
-        if Kb.key-note != "": Hint { text: Kb.key-note; }
+        if Kb.key-selected && Kb.key-note != "": Hint { text: Kb.key-note; }
     }
-    if !Kb.key-selected: Hint { text: "No key picked yet."; }
+    Group {
+        title: "Your key bindings";
+        help: Kb.key-bindings.length == 0 ? "Every key does its factory job. Bindings you add show here." : "Keys you changed. Edit one, or put it back to its factory setting.";
+        for b[i] in Kb.key-bindings: HorizontalLayout {
+            spacing: 12px;
+            Body { text: b.key; width: 220px; vertical-alignment: center; }
+            Body { text: b.does; horizontal-stretch: 1; vertical-alignment: center; color: Theme.text2; }
+            Button { text: "Edit"; clicked => { Kb.binding-edit(i); } }
+            Button { text: "Factory setting"; clicked => { Kb.binding-default(i); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            if Kb.confirm-reset: Body { text: "Put every key on the keyboard and macropad back to its factory setting?"; vertical-alignment: center; }
+            if Kb.confirm-reset: Button { text: "Yes, reset"; clicked => { Kb.keys-reset(); Kb.confirm-reset = false; } }
+            if Kb.confirm-reset: Button { text: "Cancel"; clicked => { Kb.confirm-reset = false; } }
+            if !Kb.confirm-reset: Button { text: "Back to factory settings (all keys)"; enabled: Kb.keys-changed > 0; clicked => { Kb.confirm-reset = true; } }
+        }
+    }
     Card {
         icon: @image-url("../icons/keyboard.svg");
         title: "F12 shortcuts";
-        help: Kb.shortcuts-known ? "Hold F12 and press → or ← for the next or previous effect, ↓ for your saved effect, ↑ for audio reactivity. This switch only turns these on or off: to change what F12 itself does, click F12 on the keyboard above." : "Needs the latest keyboard firmware: update it on the Firmware page.";
+        help: Kb.shortcuts-known ? "Hold F12 and press → or ← for the next or previous effect, ↓ for your saved effect, ↑ for audio reactivity. This switch only turns these on or off: to change what F12 itself does, pick F12 (Framework logo key) under Add or change a key binding." : "Needs the latest keyboard firmware: update it on the Firmware page.";
         if Kb.shortcuts-known || !Kb.kb-present: OnOff { checked: Kb.shortcuts-on; enabled: Kb.shortcuts-known; toggled(v) => { Kb.shortcuts-toggled(v); } }
         if !Kb.shortcuts-known && Kb.kb-present: Button { text: "Update firmware"; clicked => { Kb.page = "firmware"; } }
     }
@@ -166,14 +219,5 @@ export component KbKeysPage inherits VerticalLayout {
         }
         if Kb.combo-bottom-app-shown: AppPath { path <=> Kb.combo-bottom-app; edited(t) => { Kb.combo-app-edited(1, t); } browse => { Kb.combo-app-browse(1); } }
         if !Kb.combos-known: Hint { text: Kb.mod-present ? "Install the latest macropad firmware (Firmware page) to change the combos." : "Connect the macropad to change the combos."; }
-    }
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: start;
-        if Kb.confirm-reset: Body { text: "Put every key on the keyboard and macropad back to the Framework default?"; vertical-alignment: center; }
-        if Kb.confirm-reset: Button { text: "Yes, reset"; clicked => { Kb.keys-reset(); Kb.confirm-reset = false; } }
-        if Kb.confirm-reset: Button { text: "Cancel"; clicked => { Kb.confirm-reset = false; } }
-        if !Kb.confirm-reset: Button { text: "Reset all keys"; enabled: Kb.keys-changed > 0; clicked => { Kb.confirm-reset = true; } }
-        if !Kb.confirm-reset: Hint { text: Kb.keys-changed == 0 ? "No keys changed." : Kb.keys-changed == 1 ? "1 key changed." : Kb.keys-changed + " keys changed."; vertical-alignment: center; }
     }
 }

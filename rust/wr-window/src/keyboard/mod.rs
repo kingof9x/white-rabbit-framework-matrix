@@ -1700,6 +1700,18 @@ pub fn wire(app: &AppWindow) {
         keyedit::app_browse(st);
         keyedit::push(&app, st);
     });
+    on!(on_key_target_chosen, |app, st, i: i32| {
+        keyedit::target_chosen(st, i);
+        keyedit::push(&app, st);
+    });
+    on!(on_binding_edit, |app, st, i: i32| {
+        keyedit::binding_edit(st, i);
+        keyedit::push(&app, st);
+    });
+    on!(on_binding_default, |app, st, i: i32| {
+        keyedit::binding_default(st, i);
+        keyedit::push(&app, st);
+    });
     on!(on_keys_reset, |app, st| {
         keyedit::reset_all(st);
         keyedit::push(&app, st);
