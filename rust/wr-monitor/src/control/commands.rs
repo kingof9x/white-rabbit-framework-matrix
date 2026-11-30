@@ -270,8 +270,22 @@ impl Commands {
                     let position = message.get("position").and_then(Value::as_str).unwrap_or("");
                     // Only a key and a valid position ("left", "right-back" ...) are saved.
                     if !key.is_empty() && wr_core::effects::parse_position(position).0.is_some() {
+                        // The other half of the same socket (USB 2 / USB 3) is saved too, so a port
+                        // taught with one device works for every device: the window sends it as
+                        // "companion", and the last plug event has it when it is the port being taught.
+                        let last_companion = {
+                            let last = self.shared.last_plug.lock().unwrap();
+                            (last.get("key").and_then(Value::as_str) == Some(key))
+                                .then(|| last.get("companion").and_then(Value::as_str).map(String::from))
+                                .flatten()
+                        };
+                        let companion = message.get("companion").and_then(Value::as_str).map(String::from);
                         self.change_learned_ports(&fx, |ports| {
-                            ports.insert(key.into(), Value::String(position.into()));
+                            for k in std::iter::once(key.to_string()).chain(companion).chain(last_companion) {
+                                if !k.is_empty() {
+                                    ports.insert(k, Value::String(position.into()));
+                                }
+                            }
                         });
                         // If the corrected port is the one just plugged in, show it as learned at once.
                         let mut last = self.shared.last_plug.lock().unwrap();
@@ -505,6 +519,13 @@ mod tests {
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
         assert_eq!(saved["effects"]["learned_ports"], json!({"K": "left-back"}));
         assert_eq!(saved["music"], json!({"style": "bars"}));
+        // The other half of the socket is saved with it: from the window, and from the last plug event.
+        ask(&c, json!({"cmd": "effects", "action": "learn", "key": "A", "companion": "A3", "position": "right"}));
+        *c.shared.last_plug.lock().unwrap() = json!({"key": "B", "companion": "B3"});
+        ask(&c, json!({"cmd": "effects", "action": "learn", "key": "B", "position": "left-front"}));
+        let learned = fx.effects().settings.learned_ports.clone();
+        assert_eq!(learned.get("A3").map(String::as_str), Some("right"));
+        assert_eq!(learned.get("B3").map(String::as_str), Some("left-front"));
         ask(&c, json!({"cmd": "effects", "action": "forget_ports"}));
         assert!(fx.effects().settings.learned_ports.is_empty());
         let _ = std::fs::remove_dir_all(dir);

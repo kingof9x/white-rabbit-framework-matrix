@@ -113,6 +113,21 @@ pub fn location_key(location_paths: &[String]) -> Option<String> {
     None
 }
 
+/// The port key (as `location_key` makes) of port `port` on the root hub whose location paths are
+/// `hub_paths`, e.g. `...#USBROOT(0)` and 5 -> `...#USBROOT(0)#USB(5)`. Used for a socket's other
+/// half (its "companion" port). None when no path ends at a USB root hub.
+pub fn companion_key(hub_paths: &[String], port: u32) -> Option<String> {
+    hub_paths.iter().find_map(|p| {
+        let upper = p.to_uppercase();
+        let root = upper.rfind("#USBROOT(")?;
+        // The hub's own path must end right after its `USBROOT(n)`.
+        if !upper[root..].ends_with(')') || upper[root + 1..].contains('#') {
+            return None;
+        }
+        location_key(&[format!("{upper}#USB({port})")])
+    })
+}
+
 /// Which side of the laptop an ACPI _PLD buffer puts a port on, and its raw numbers for the log.
 ///
 /// _PLD ("physical location of device") is a packed bit field from the laptop's firmware. Bits 67-69
@@ -180,19 +195,26 @@ pub fn parse_pd_info(text: &str) -> Option<String> {
 
 /// Where a USB device's port is, and how we know: (position, "learned" | "side" | "unknown").
 ///
-/// A port the user taught on the Effects tab wins, then the side from _PLD.
+/// A port the user taught on the Effects tab wins (found by the device's own port key or by the
+/// other half of the same socket, `companion`), then the side from _PLD.
 pub fn resolve_position(
     key: Option<&str>,
+    companion: Option<&str>,
     learned: &BTreeMap<String, String>,
     pld_side: Option<&str>,
 ) -> (Option<String>, &'static str) {
-    if let Some(p) = key.and_then(|k| learned.get(k)) {
-        return (Some(p.clone()), "learned");
+    if let Some(p) = learned_at(key, companion, learned) {
+        return (Some(p), "learned");
     }
     if let Some(side) = pld_side {
         return (Some(side.to_string()), "side");
     }
     (None, "unknown")
+}
+
+/// The taught position for a device's port key, else for its socket's other half.
+fn learned_at(key: Option<&str>, companion: Option<&str>, learned: &BTreeMap<String, String>) -> Option<String> {
+    [key, companion].into_iter().flatten().find_map(|k| learned.get(k)).cloned()
 }
 
 /// What Windows says about a USB device.
@@ -206,6 +228,8 @@ pub struct DeviceProps {
     pub pld: Option<Vec<u8>>,
     /// A friendly name ("USB Mass Storage Device"), for the log and the Effects tab.
     pub name: Option<String>,
+    /// The port key of the other half of the same socket (USB 2 vs USB 3), if Windows says.
+    pub companion_key: Option<String>,
 }
 
 /// Something plugged in or out, for the effects and the Effects tab.
@@ -221,15 +245,17 @@ pub struct PlugEvent {
     pub name: String,
     /// What the port is remembered by when the user corrects it (`location_key`, or "charger").
     pub key: Option<String>,
+    /// The key of the other half of the same socket; a taught port is saved under both.
+    pub companion: Option<String>,
     /// How the position was found: "learned", "side", "framework_tool", "remembered" or "unknown".
     pub how: &'static str,
 }
 
 impl PlugEvent {
-    /// The Effects tab's "last_plug": {kind, position, plugged_in, name, key, how, time}.
+    /// The Effects tab's "last_plug": {kind, position, plugged_in, name, key, companion, how, time}.
     pub fn to_json(&self, time: f64) -> Value {
         json!({"kind": self.kind, "position": self.position, "plugged_in": self.plugged_in,
-               "name": self.name, "key": self.key, "how": self.how, "time": time})
+               "name": self.name, "key": self.key, "companion": self.companion, "how": self.how, "time": time})
     }
 }
 
@@ -237,6 +263,7 @@ impl PlugEvent {
 #[derive(Clone)]
 struct Present {
     key: Option<String>,
+    companion: Option<String>,
     position: Option<String>,
     how: &'static str,
     name: String,
@@ -294,8 +321,9 @@ impl PlugWatcher {
         } else {
             location_key(&props.location_paths)
         };
+        let companion = if display { None } else { props.companion_key.clone() };
         let (side, raw) = pld_panel(props.pld.as_deref());
-        let (position, how) = resolve_position(key.as_deref(), &(self.learned)(), side);
+        let (position, how) = resolve_position(key.as_deref(), companion.as_deref(), &(self.learned)(), side);
         let kind = if display {
             "display"
         } else if is_audio_card(instance_id) {
@@ -304,7 +332,7 @@ impl PlugWatcher {
             "usb"
         };
         let name = props.name.clone().unwrap_or_else(|| instance_id.to_string());
-        (Present { key, position, how, name, kind }, raw)
+        (Present { key, companion, position, how, name, kind }, raw)
     }
 
     /// A device that was already there when the monitor started.
@@ -333,9 +361,10 @@ impl PlugWatcher {
         let (entry, raw) = self.present_entry(instance_id, props);
         self.state.lock().unwrap().present.insert(instance_id.to_string(), entry.clone());
         wr_core::info!(
-            "Plugged in: {} ({instance_id}) at {}, port {} ({}), _PLD {}",
+            "Plugged in: {} ({instance_id}) at {} (other half {}), port {} ({}), _PLD {}",
             entry.name,
             entry.key.as_deref().unwrap_or("?"),
+            entry.companion.as_deref().unwrap_or("?"),
             entry.position.as_deref().unwrap_or("unknown"),
             entry.how,
             raw.map(|r| r.to_string()).unwrap_or_else(|| "none".into())
@@ -346,6 +375,7 @@ impl PlugWatcher {
             plugged_in: true,
             name: entry.name,
             key: entry.key,
+            companion: entry.companion,
             how: entry.how,
         });
     }
@@ -358,10 +388,8 @@ impl PlugWatcher {
         }
         let Some(entry) = self.state.lock().unwrap().present.remove(instance_id) else { return };
         // A port corrected since it was plugged in
-        let position = match &entry.key {
-            Some(k) => (self.learned)().get(k).cloned().or(entry.position),
-            None => entry.position,
-        };
+        let position =
+            learned_at(entry.key.as_deref(), entry.companion.as_deref(), &(self.learned)()).or(entry.position);
         wr_core::info!("Unplugged: {} from port {}", entry.name, position.as_deref().unwrap_or("unknown"));
         self.send(PlugEvent {
             kind: entry.kind,
@@ -369,6 +397,7 @@ impl PlugWatcher {
             plugged_in: false,
             name: entry.name,
             key: entry.key,
+            companion: entry.companion,
             how: entry.how,
         });
     }
@@ -398,6 +427,7 @@ impl PlugWatcher {
                 plugged_in: true,
                 name: "Charger".into(),
                 key: Some("charger".into()),
+                companion: None,
                 how,
             });
         } else {
@@ -408,6 +438,7 @@ impl PlugWatcher {
                 plugged_in: false,
                 name: "Charger".into(),
                 key: Some("charger".into()),
+                companion: None,
                 how: "remembered",
             });
         }
@@ -482,7 +513,7 @@ mod tests {
         let (events, w) = watcher(BTreeMap::from([(paths[0].clone(), "left-back".to_string())]));
         w.device_arrived(
             r"DISPLAY\GSM5B7F\1",
-            &DeviceProps { location_paths: paths, pld: None, name: Some("LG".into()) },
+            &DeviceProps { location_paths: paths, name: Some("LG".into()), ..Default::default() },
         );
         w.device_removed(r"DISPLAY\GSM5B7F\1");
         let got = events.lock().unwrap().clone();
@@ -538,6 +569,7 @@ mod tests {
             location_paths: vec![format!("PCIROOT(0)#PCI(0801)#USBROOT(0)#USB({port})#USB(1)")],
             pld: None,
             name: Some("Stick".into()),
+            companion_key: None,
         }
     }
 
@@ -554,6 +586,33 @@ mod tests {
         assert_eq!(ev[0].position.as_deref(), Some("left-back"));
         assert_eq!(ev[0].how, "learned");
         assert!(!ev[1].plugged_in);
+    }
+
+    /// A port taught with a USB 3 stick is found for a USB 2 mouse in the same socket (its other half),
+    /// for the plug-in and the unplug; an untaught socket stays unknown.
+    #[test]
+    fn a_socket_taught_once_works_for_both_halves() {
+        let usb3 = "PCIROOT(0)#PCI(0801)#USBROOT(0)#USB(6)".to_string();
+        let (events, w) = watcher(BTreeMap::from([(usb3.clone(), "right-middle".to_string())]));
+        let mouse = DeviceProps { companion_key: Some(usb3), ..props(2) };
+        w.device_arrived(r"USB\VID_1234&PID_0001\A", &mouse);
+        w.device_removed(r"USB\VID_1234&PID_0001\A");
+        w.device_arrived(r"USB\VID_1234&PID_0002\B", &props(3));
+        let ev = events.lock().unwrap();
+        assert_eq!((ev[0].position.as_deref(), ev[0].how), (Some("right-middle"), "learned"));
+        assert_eq!(ev[0].companion.as_deref(), Some("PCIROOT(0)#PCI(0801)#USBROOT(0)#USB(6)"));
+        assert_eq!(ev[1].position.as_deref(), Some("right-middle"));
+        assert_eq!((ev[2].position.as_deref(), ev[2].how), (None, "unknown"));
+    }
+
+    /// The companion key is made from the root hub's own path and the companion port number.
+    #[test]
+    fn companion_key_from_the_root_hub() {
+        let hub = vec!["ACPI(_SB_)#ACPI(PC00)".to_string(), "PCIROOT(0)#PCI(0801)#PCI(0004)#USBROOT(0)".to_string()];
+        assert_eq!(companion_key(&hub, 5).as_deref(), Some("PCIROOT(0)#PCI(0801)#PCI(0004)#USBROOT(0)#USB(5)"));
+        // A hub further down (not a root hub) is no good.
+        assert_eq!(companion_key(&["PCIROOT(0)#USBROOT(0)#USB(2)".to_string()], 5), None);
+        assert_eq!(companion_key(&[], 5), None);
     }
 
     /// The charger fires on a change only, and its unplug reuses the remembered port.
