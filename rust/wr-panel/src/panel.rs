@@ -22,6 +22,11 @@
 //! then 1, 2, 4 and at most 8 s between tries. It looks first at the USB position (or port name) its
 //! panel last had, so a panel that comes back at the same slot under a new COM number goes back to the
 //! same side. See `Panels::connect` for how the two sides avoid taking each other's panel.
+//!
+//! While a side has no panel it logs "Still no left panel after ..." at 1, 5, 15 and 30 minutes and
+//! then hourly, saying whether Windows still lists the panel (there but not answering, e.g. stuck
+//! firmware) or not, and "The left panel is back after ..." when it returns, so a log shows how long a
+//! panel was dark and why.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -29,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use crate::dimming;
 use crate::hub::{Hub, PortSystem, SharedPort};
-use crate::ports::{discover, find_panel_port, Pins};
+use crate::ports::{discover, find_panel_port, is_led_matrix_port, Pins};
 use crate::protocol;
 use wr_core::queue::{FrameQueue, Item};
 use wr_core::{info, warn, Grid};
@@ -97,6 +102,29 @@ pub struct Panels {
 fn same_position(a: &str, b: &str) -> bool {
     let base = |l: &str| l.split(':').next().unwrap_or(l).to_lowercase();
     base(a) == base(b)
+}
+
+/// A length of time for the log: "40 s", "26 min" or "3 h 5 min".
+fn for_log(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..=59 => format!("{s} s"),
+        60..=3599 => format!("{} min", s / 60),
+        _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
+}
+
+/// How long after losing its panel a side logs "Still no ... panel" for the `n`th time (from 0): after
+/// 1, 5, 15 and 30 minutes, then every hour. Often enough to show in the log how long a panel was gone
+/// and that the app kept looking, rarely enough not to fill the log.
+fn report_after(n: u32) -> Duration {
+    Duration::from_secs(match n {
+        0 => 60,
+        1 => 300,
+        2 => 900,
+        3 => 1800,
+        k => 3600 * u64::from(k - 3),
+    })
 }
 
 /// "left" for 0, "right" for anything else; for log messages.
@@ -203,6 +231,49 @@ impl Panels {
         Ok(name)
     }
 
+    /// One line for the log on why this side has no panel: whether Windows still lists an LED panel at
+    /// the USB position this side last had (then the panel is there but not answering, e.g. its firmware
+    /// is stuck) or not (unplugged, restarting, or the computer asleep), and every LED panel Windows lists.
+    fn missing_detail(&self, side: usize) -> String {
+        let list = self.hub.list();
+        let (location, other) = {
+            let sides = self.sides.lock().unwrap();
+            (sides[side].location.clone(), sides[1 - side].port.as_ref().map(|p| p.name().to_string()))
+        };
+        let panels: Vec<_> = list.iter().filter(|p| is_led_matrix_port(p)).collect();
+        let here = location.as_deref().and_then(|l| {
+            panels.iter().find(|p| {
+                p.device.eq_ignore_ascii_case(l) || p.location.as_deref().is_some_and(|pl| same_position(pl, l))
+            })
+        });
+        let first = match (location.as_deref(), here) {
+            (Some(l), Some(p)) => {
+                format!(
+                    "Windows still lists the panel at its USB location {l} as {}, but it is not answering",
+                    p.device
+                )
+            }
+            (Some(l), None) => {
+                format!("Windows lists nothing at its USB location {l} (unplugged, restarting, or the computer asleep)")
+            }
+            (None, _) => "it has not been found since White Rabbit started".to_string(),
+        };
+        let names: Vec<String> = panels
+            .iter()
+            .map(|p| {
+                let mine = other.as_deref().is_some_and(|o| o.eq_ignore_ascii_case(&p.device));
+                format!(
+                    "{} at {}{}",
+                    p.device,
+                    p.location.as_deref().unwrap_or("?"),
+                    if mine { " (in use by the other side)" } else { "" }
+                )
+            })
+            .collect();
+        let names = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        format!("{first}. LED panels Windows lists: {names}")
+    }
+
     /// Lets go of this side's port (it stays open while the window or the other side uses it).
     /// Tells the overlay the panel is gone only if the side had one, so it isn't told twice. The side's
     /// remembered USB position is kept, so the next `connect` looks there first.
@@ -273,6 +344,11 @@ pub struct Panel {
     next_try: Instant,
     /// So "No left panel yet" is logged once per absence, not on every try.
     warned_missing: bool,
+    /// When this side lost its panel (or first failed to find one), None while it has one. Used for the
+    /// "Still no left panel after ..." lines and for "back after ..." when it returns.
+    missing_since: Option<Instant>,
+    /// How many "Still no ... panel" lines were logged for this absence (see `report_after`).
+    reports: u32,
 }
 
 impl Panel {
@@ -286,6 +362,8 @@ impl Panel {
             backoff: Duration::from_millis(500),
             next_try: Instant::now(),
             warned_missing: false,
+            missing_since: None,
+            reports: 0,
         }
     }
 
@@ -301,15 +379,31 @@ impl Panel {
             Ok(_) => {
                 self.backoff = Duration::from_millis(500);
                 self.warned_missing = false;
+                self.reports = 0;
+                if let Some(since) = self.missing_since.take() {
+                    // Short gaps (a panel restarting, the keyboard moved) are normal and not worth a line
+                    if since.elapsed() >= Duration::from_secs(30) {
+                        info!("The {} panel is back after {}", side_name(self.side), for_log(since.elapsed()));
+                    }
+                }
                 true
             }
             Err(e) => {
                 self.panels.disconnect(self.side);
                 self.next_try = now + self.backoff;
                 self.backoff = (self.backoff * 2).min(Duration::from_secs(8));
+                let since = *self.missing_since.get_or_insert(now);
                 if !self.warned_missing {
-                    warn!("No {} panel yet: {e}", side_name(self.side));
+                    warn!("No {} panel yet: {e}. {}", side_name(self.side), self.panels.missing_detail(self.side));
                     self.warned_missing = true;
+                } else if now.duration_since(since) >= report_after(self.reports) {
+                    self.reports += 1;
+                    warn!(
+                        "Still no {} panel after {}, still trying every few seconds. Last try: {e}. {}",
+                        side_name(self.side),
+                        for_log(now.duration_since(since)),
+                        self.panels.missing_detail(self.side)
+                    );
                 }
                 false
             }
@@ -423,7 +517,14 @@ impl Panel {
     /// A write failed: log it, let go of the port (it is broken, see `hub.rs`) and look for the panel at
     /// once, ignoring the backoff.
     fn lost(&mut self, e: std::io::Error) {
-        warn!("Lost the {} panel ({e}); looking for it again", side_name(self.side));
+        let port = self.panels.port(self.side).map(|p| p.name().to_string());
+        warn!(
+            "Lost the {} panel on {} ({e}); looking for it again",
+            side_name(self.side),
+            port.as_deref().unwrap_or("?")
+        );
+        self.missing_since = Some(Instant::now());
+        self.reports = 0;
         self.panels.disconnect(self.side);
         self.connect(true);
     }
@@ -545,6 +646,41 @@ mod tests {
         assert_eq!(panels.port_names()[0], some("COM7"), "the panel now on the left side");
         left.handle(Item::Frame(g, None));
         assert_eq!(writes(&fake).last().unwrap().0, "COM7");
+    }
+
+    /// Proves the log line for a stuck panel: the left panel's port is still listed but every write
+    /// fails (Callum's log, 2026-11-30: "os error 31" on COM4 at 1-3.2), so the line says Windows still
+    /// sees it but it isn't answering; once its port is gone, the line says nothing is there.
+    #[test]
+    fn a_missing_panel_says_whether_windows_still_sees_it() {
+        let (fake, panels, mut left, mut right) = setup();
+        assert!(left.connect(true) && right.connect(true));
+        fake.fail_writes.lock().unwrap().push("COM4".into());
+        left.handle(Item::Frame(Grid::new(), None));
+        assert_eq!(panels.port_names()[0], None, "the stuck panel is let go of");
+        let detail = panels.missing_detail(0);
+        assert!(detail.contains("still lists the panel at its USB location 1-3.2"), "{detail}");
+        assert!(detail.contains("as COM4"), "{detail}");
+        assert!(detail.contains("COM5 at 1-3.3:x.0 (in use by the other side)"), "{detail}");
+        *fake.ports.lock().unwrap() = vec![panel_port("COM5", "1-3.3:x.0")];
+        let detail = panels.missing_detail(0);
+        assert!(detail.contains("lists nothing at its USB location 1-3.2"), "{detail}");
+        // and the side keeps trying: the panel coming back is taken again
+        *fake.ports.lock().unwrap() = vec![panel_port("COM5", "1-3.3:x.0"), panel_port("COM6", "1-3.2:x.0")];
+        assert!(left.connect(true));
+        assert_eq!(panels.port_names()[0], some("COM6"));
+        assert_eq!(left.missing_since, None);
+    }
+
+    /// Proves the "Still no ... panel" lines come at 1, 5, 15, 30 minutes and then hourly, and the times
+    /// read well.
+    #[test]
+    fn still_missing_reports_spread_out() {
+        let mins: Vec<u64> = (0..7).map(|n| report_after(n).as_secs() / 60).collect();
+        assert_eq!(mins, [1, 5, 15, 30, 60, 120, 180]);
+        assert_eq!(for_log(Duration::from_secs(42)), "42 s");
+        assert_eq!(for_log(Duration::from_secs(26 * 60 + 5)), "26 min");
+        assert_eq!(for_log(Duration::from_secs(3 * 3600 + 5 * 60)), "3 h 5 min");
     }
 
     /// Proves the reservation in `Panels::connect`: a side does not take the panel the other side is
