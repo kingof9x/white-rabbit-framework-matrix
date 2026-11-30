@@ -1,5 +1,5 @@
-//! Readings from Windows performance counters (the ones Task Manager shows): every physical disk's
-//! bytes read and written, and how much memory each GPU uses.
+//! Every physical disk's bytes read and written (asked of the disks directly), and how much memory
+//! each GPU uses (from Windows performance counters, the ones Task Manager shows).
 //!
 //! Performance counters are read through PDH (the Performance Data Helper library): open a "query",
 //! add counters to it by path (like `\PhysicalDisk(_Total)\Disk Read Bytes/sec`), then call
@@ -13,9 +13,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::System::Performance::{
-    PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetRawCounterValue, PdhOpenQueryW, PDH_RAW_COUNTER,
-};
+use windows_sys::Win32::System::Performance::{PdhAddEnglishCounterW, PdhCollectQueryData, PdhOpenQueryW};
 
 use wr_core::apps::gpu::{memory_share, parse_adapter_luid, unique_names, Luid};
 
@@ -68,15 +66,6 @@ impl Query {
         unsafe { PdhCollectQueryData(self.query) == 0 }
     }
 
-    /// The counter's raw value: for a "bytes/sec" counter, the bytes counted since Windows started.
-    fn raw(&self, i: usize) -> Option<i64> {
-        let mut value: PDH_RAW_COUNTER = unsafe { std::mem::zeroed() };
-        // SAFETY: the counter is open; the value is a local.
-        let status = unsafe { PdhGetRawCounterValue(self.counters[i], std::ptr::null_mut(), &mut value) };
-        // CStatus is the counter's own status (0 = valid data); FirstValue is the raw 64-bit count.
-        (status == 0 && value.CStatus == 0).then_some(value.FirstValue)
-    }
-
     /// Every instance of wildcard counter `i`, as (instance name, value).
     fn all(&self, i: usize) -> Vec<(String, f64)> {
         // SAFETY: the counter is open and its query was just collected.
@@ -84,35 +73,94 @@ impl Query {
     }
 }
 
+/// An open physical disk (`\\.\PhysicalDriveN`), opened with no read or write access: enough to ask
+/// for its counters, and allowed without administrator rights.
+struct Drive(windows_sys::Win32::Foundation::HANDLE);
+
+// SAFETY: a plain kernel handle, used only from the thread that owns the reader.
+unsafe impl Send for Drive {}
+
+impl Drop for Drive {
+    fn drop(&mut self) {
+        // SAFETY: the handle was opened by `open_drives` and is closed once, here.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Every physical disk that opens, `PhysicalDrive0` to `PhysicalDrive31` (numbers can have gaps).
+fn open_drives() -> Vec<Drive> {
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    (0..32)
+        .filter_map(|n| {
+            let path = wide(&format!(r"\\.\PhysicalDrive{n}"));
+            // SAFETY: a NUL-terminated path; 0 = no data access, only device queries.
+            let h = unsafe {
+                CreateFileW(
+                    path.as_ptr(),
+                    0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    std::ptr::null_mut(),
+                )
+            };
+            (!h.is_null() && h != windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE).then_some(Drive(h))
+        })
+        .collect()
+}
+
+/// The disk's (bytes read, bytes written) since Windows started; None if it doesn't answer.
+fn drive_bytes(d: &Drive) -> Option<(u64, u64)> {
+    use windows_sys::Win32::System::Ioctl::{DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE};
+    let mut perf = DISK_PERFORMANCE::default();
+    let mut len = 0u32;
+    // SAFETY: the output buffer is a local of the size passed; no input buffer, no overlapped I/O.
+    let ok = unsafe {
+        windows_sys::Win32::System::IO::DeviceIoControl(
+            d.0,
+            IOCTL_DISK_PERFORMANCE,
+            std::ptr::null(),
+            0,
+            &mut perf as *mut _ as *mut core::ffi::c_void,
+            std::mem::size_of::<DISK_PERFORMANCE>() as u32,
+            &mut len,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0).then(|| (perf.BytesRead.max(0) as u64, perf.BytesWritten.max(0) as u64))
+}
+
 /// Bytes read and written on all physical disks together (every SSD, whether or not it has a drive
-/// letter), counted since Windows started. None when the counters can't be read; the monitor then
-/// falls back to adding up the drive letters.
+/// letter), counted since Windows started. None when no disk answers; the monitor then falls back to
+/// adding up the drive letters.
 ///
-/// The raw totals are returned (not PDH's per-second rate) so the caller can work out the speed
-/// itself over whatever interval it reads at. Opening is tried once; after a failure the reader keeps
-/// returning None without retrying, and the failure is logged once.
+/// Each disk is asked directly (`IOCTL_DISK_PERFORMANCE`, the numbers behind Task Manager's disk
+/// graphs). This used Windows' performance counters before, which cost about 5 MB of memory just to
+/// load. The disks are listed again every minute, so one plugged in later is counted too. The raw
+/// totals are returned so the caller works out the speed over whatever interval it reads at.
 pub fn disk_reader() -> Box<dyn FnMut() -> Option<(u64, u64)>> {
-    let mut query: Option<Query> = None;
-    let mut failed = false;
+    let mut drives: Vec<Drive> = Vec::new();
+    let mut listed: Option<Instant> = None;
+    let mut warned = false;
     Box::new(move || {
-        if query.is_none() && !failed {
-            match Query::open(&[
-                r"\PhysicalDisk(_Total)\Disk Read Bytes/sec",
-                r"\PhysicalDisk(_Total)\Disk Write Bytes/sec",
-            ]) {
-                Ok(q) => query = Some(q),
-                Err(e) => {
-                    wr_core::warn!("Reading all disks isn't available, using the drive letters: {e}");
-                    failed = true;
-                }
-            }
+        if listed.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+            listed = Some(Instant::now());
+            drives = open_drives();
         }
-        let q = query.as_mut()?;
-        if !q.collect() {
+        let mut answered = false;
+        let total = drives.iter().filter_map(drive_bytes).fold((0u64, 0u64), |(r, w), (dr, dw)| {
+            answered = true;
+            (r.saturating_add(dr), w.saturating_add(dw))
+        });
+        if !answered {
+            if !warned {
+                wr_core::warn!("Reading all disks isn't available, using the drive letters");
+                warned = true;
+            }
             return None;
         }
-        // `max(0)` guards the conversion: a negative raw count would otherwise wrap to a huge number.
-        Some((q.raw(0)?.max(0) as u64, q.raw(1)?.max(0) as u64))
+        Some(total)
     })
 }
 

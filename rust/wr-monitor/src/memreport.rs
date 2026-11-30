@@ -147,7 +147,8 @@ pub fn run(seconds: u64) -> i32 {
     settle(&mut r, "CPU, memory, battery, network read");
 
     readings.disk();
-    settle(&mut r, "all disks (PDH performance counters)");
+    settle(&mut r, "all disks");
+    println!("  (all disks now: {:?} bytes read, written)", crate::counters::disk_reader()());
     readings.disk();
 
     readings.drive_space("C:");
