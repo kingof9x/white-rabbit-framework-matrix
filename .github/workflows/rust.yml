@@ -50,4 +50,10 @@ jobs:
         run: cargo test --workspace
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
+      # What each part of the monitor costs in memory (Task Manager's "Memory" column), and whether it
+      # grows while running. Information only: it never fails the build.
+      - name: Memory report
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: cargo run -q -p wr-monitor -- --memory-report 60
 
