@@ -128,6 +128,9 @@ pub struct State {
     mics_inbox: Arc<Mutex<Option<Vec<String>>>>,
     /// Audio mode is on (asked for; the engine says whether it really draws).
     audio_on: bool,
+    /// The audio show and the macropad's battery picture are paused because the Lighting page is
+    /// open, so lighting changes and painting show live. They come back when the page is left.
+    lighting_pause: bool,
     /// What the app found plugged in last time (to follow module swaps).
     last_detected: Option<SideModule>,
     /// The engine's latest status, copied each frame; also patched locally right after a change.
@@ -490,9 +493,31 @@ impl State {
         });
     }
 
+    /// Pauses (on) or resumes the audio show and the macropad's battery picture for the Lighting
+    /// page (Callum's choice 2026-12-01: see edits live there; both come back on leaving the page).
+    fn set_lighting_pause(&mut self, on: bool) {
+        if self.lighting_pause == on {
+            return;
+        }
+        self.lighting_pause = on;
+        if on {
+            if self.audio_on {
+                self.engine.send(Command::SetAudio(None));
+            }
+            self.engine.send(Command::SetBattery(BatteryLook::Off));
+            // Show what the page shows, now that nothing else is drawing.
+            self.send_current(false);
+        } else {
+            self.engine.send(Command::SetBattery(self.s.pad_battery));
+            if self.audio_on {
+                self.engine.send(Command::SetAudio(Some(self.audio_settings())));
+            }
+        }
+    }
+
     /// Restarts listening with the current choices, if audio mode is on.
     fn audio_settings_changed(&mut self) {
-        if self.audio_on {
+        if self.audio_on && !self.lighting_pause {
             let set = self.audio_settings();
             self.engine.send(Command::SetAudio(Some(set)));
         }
@@ -501,7 +526,9 @@ impl State {
     /// Audio mode on or off. Off puts back what the Lighting page shows.
     fn set_audio(&mut self, on: bool) {
         self.audio_on = on;
-        self.engine.send(Command::SetAudio(on.then(|| self.audio_settings())));
+        // While the Lighting page pauses it, only remember the choice; leaving the page starts it.
+        let draw = on && !self.lighting_pause;
+        self.engine.send(Command::SetAudio(draw.then(|| self.audio_settings())));
         if !on {
             self.send_current(false);
         }
@@ -568,7 +595,7 @@ impl State {
     ///
     /// Does nothing during the white test or the audio show, which own the lights meanwhile.
     fn send_current(&mut self, save: bool) {
-        if self.white_test || self.audio_on {
+        if self.white_test || (self.audio_on && !self.lighting_pause) {
             return;
         }
         let join = self.joined();
@@ -859,6 +886,8 @@ fn tick(app: &AppWindow, st: &mut State) {
         let on = !st.audio_on;
         st.set_audio(on);
     }
+    // The Lighting page pauses the audio show and the battery picture while it is open.
+    st.set_lighting_pause(g.get_page() == "lighting");
     // Copy the snapshot and release the engine's lock at once, so the engine is never kept waiting
     // while the window works through the frame.
     st.status = st.engine.status.lock().unwrap().clone();
@@ -1037,6 +1066,8 @@ fn tick(app: &AppWindow, st: &mut State) {
         "Live: the PC is drawing on your devices.".into()
     } else if !st.notice.is_empty() {
         st.notice.clone().into()
+    } else if st.lighting_pause && (st.audio_on || st.s.pad_battery != BatteryLook::Off) {
+        "Live: the audio show and battery picture are paused while this page is open, so your changes show on the devices.".into()
     } else {
         "Live: changes show on the devices as you make them. Save as default keeps them after a restart.".into()
     });
@@ -1401,6 +1432,7 @@ pub fn wire(app: &AppWindow) {
         white_test: false,
         last_detected: None,
         audio_on: false,
+        lighting_pause: false,
         mics: vec![],
         mics_inbox: Arc::new(Mutex::new(None)),
         last_kb_state: None,
