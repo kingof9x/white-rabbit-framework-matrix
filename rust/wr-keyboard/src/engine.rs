@@ -251,6 +251,8 @@ impl Status {
 /// write so the status doesn't need to re-read them from the device.
 struct Open {
     dev: Device,
+    /// Its painted keys are switched off for now (see `Engine::sync_paint`).
+    paint_hidden: bool,
     info: DeviceInfo,
     leds: Vec<LedPoint>,
     keymap: Option<Keymap>,
@@ -457,6 +459,7 @@ impl Engine {
                         self.set_battery(BatteryLook::Off);
                         self.stop_audio();
                         self.stop_linked();
+                        self.sync_paint();
                         return;
                     }
                     Ok(c) => self.handle(c),
@@ -470,6 +473,8 @@ impl Engine {
             if !all_ready && self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_INTERVAL) {
                 self.scan();
             }
+            // Step 2b: painted keys step aside while the audio show or the battery picture draws.
+            self.sync_paint();
             // Step 3: the audio show wins over a Linked effect (starting one stops the other anyway).
             if self.audio.is_some() {
                 self.render_audio();
@@ -508,6 +513,16 @@ impl Engine {
                     let res = proto::set_state(&state, save, o.info.effect_count)
                         .map_err(device::DeviceError::from)
                         .and_then(|r| o.dev.transact(&r));
+                    // Choosing a firmware effect takes the device out of host mode, which silently
+                    // stopped the battery picture when the Lighting page sent the macropad its look.
+                    // If the PC is still drawing this device, put it straight back into host mode:
+                    // the new look is kept for when the PC stops.
+                    let res = res.and_then(|_| {
+                        if self.pc_draws(kind) {
+                            o.dev.transact(&proto::set_host_mode(true))?;
+                        }
+                        Ok(())
+                    });
                     match res {
                         Ok(_) => {
                             if save {
@@ -632,7 +647,10 @@ impl Engine {
                 self.sync_clocks();
             }
             Command::SetPaint { kind, leds, mode, save } => {
-                if let Some(o) = self.open.get(&key(kind)) {
+                if let Some(o) = self.open.get_mut(&key(kind)) {
+                    // New painting shows straight away; `sync_paint` hides it again on its next
+                    // round if the audio show or the battery picture is drawing.
+                    o.paint_hidden = false;
                     // All paint messages, then the mode, then (optionally) save, sent back to back.
                     let mut msgs = proto::encode_paint(&leds);
                     msgs.push(proto::paint_ctrl(mode.op()));
@@ -801,7 +819,10 @@ impl Engine {
                         combos_note
                     );
                     let combos = combos_read.and_then(|r| r.ok().flatten());
-                    self.open.insert(key(kind), Open { dev, info, leds, keymap, combos, led_cal, shortcuts });
+                    self.open.insert(
+                        key(kind),
+                        Open { dev, paint_hidden: false, info, leds, keymap, combos, led_cal, shortcuts },
+                    );
                     added = true;
                 }
                 Found::Stock(kind) => stock.push(kind),
@@ -1052,6 +1073,43 @@ impl Engine {
             .collect()
     }
 
+    /// Painted keys (Lighting page) are drawn by the device on top of everything, the PC's frames
+    /// included, so painted keys stayed lit through the audio show and covered the battery picture
+    /// (Callum's red top corners). While the audio show runs, or the macropad shows the battery, the
+    /// device's painting is switched off (Clear only changes its working copy) and afterwards
+    /// reloaded from what it has saved. Linked effects keep the painting, as before.
+    /// Called every loop; sends something only when a device's state has to change.
+    fn sync_paint(&mut self) {
+        let audio = self.audio.is_some();
+        let battery = self.battery != BatteryLook::Off;
+        let mut failed = None;
+        for o in self.open.values_mut() {
+            let hide = audio || (o.dev.kind == DeviceKind::Macropad && battery);
+            if hide == o.paint_hidden {
+                continue;
+            }
+            let op = if hide { proto::PaintOp::Clear } else { proto::PaintOp::Reload };
+            match o.dev.transact(&proto::paint_ctrl(op)) {
+                Ok(_) => o.paint_hidden = hide,
+                Err(e) => {
+                    failed = Some((o.dev.kind, e));
+                    break;
+                }
+            }
+        }
+        if let Some((kind, e)) = failed {
+            self.fail(kind, e);
+        }
+    }
+
+    /// The PC is drawing this device right now (audio show, Linked effect, or the battery picture on
+    /// the macropad), so it has to stay in host mode.
+    fn pc_draws(&self, kind: DeviceKind) -> bool {
+        self.audio.is_some()
+            || (self.linked.is_some() && (kind == DeviceKind::Keyboard || self.battery == BatteryLook::Off))
+            || (kind == DeviceKind::Macropad && self.battery != BatteryLook::Off)
+    }
+
     /// The macropad is open and shows the battery.
     fn shows_battery(&self) -> bool {
         self.battery != BatteryLook::Off && self.open.contains_key(&key(DeviceKind::Macropad))
@@ -1276,6 +1334,21 @@ mod tests {
         wait_for(&h, "the macropad back on its own effect", |s| {
             s.battery_colors.is_empty() && macropad(s).is_some_and(|d| !d.streaming)
         });
+        h.shutdown();
+    }
+
+    /// Sending the macropad a firmware look (the Lighting page does this) while it shows the battery
+    /// keeps it in host mode, so the battery picture carries on.
+    #[test]
+    fn the_battery_survives_the_lighting_page() {
+        let mut h = start(|| {}, true);
+        wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
+        h.send(Command::SetBattery(BatteryLook::BarGraph));
+        wait_for(&h, "the macropad in host mode", |s| macropad(s).is_some_and(|d| d.streaming));
+        h.send(Command::SetState { kind: DeviceKind::Macropad, state: proto::LightState::default(), save: false });
+        // The status is read from the devices once a second
+        thread::sleep(Duration::from_millis(1500));
+        assert!(macropad(&h.status.lock().unwrap()).is_some_and(|d| d.streaming), "still drawing the battery");
         h.shutdown();
     }
 }
