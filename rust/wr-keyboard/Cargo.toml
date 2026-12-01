@@ -8,6 +8,8 @@ description = "The Framework 16 RGB keyboard and RGB macropad: protocol, effects
 [dependencies]
 # The audio show: White Rabbit's own sound capture and analysis
 wr-music = { version = "0.1.0", path = "../wr-music" }
+# The log file (already built for wr-music, so no extra compile time)
+wr-core = { version = "0.1.0", path = "../wr-core" }
 # Draws the keyboard picture
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 

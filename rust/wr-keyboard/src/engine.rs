@@ -772,7 +772,28 @@ impl Engine {
                     let keymap = dev.keymap().ok();
                     let led_cal = dev.led_cal().ok().flatten();
                     let shortcuts = if kind == DeviceKind::Keyboard { dev.shortcuts().ok().flatten() } else { None };
-                    let combos = if kind == DeviceKind::Macropad { dev.combos().ok().flatten() } else { None };
+                    let combos_read = if kind == DeviceKind::Macropad { Some(dev.combos()) } else { None };
+                    // One line per device in the log, so a diagnostics file shows which firmware it
+                    // runs and whether the optional extras answered.
+                    let combos_note = match &combos_read {
+                        None => String::new(),
+                        Some(Ok(Some(c))) => {
+                            format!(", corner combos read (top corners show the layer: {})", c.corner_lights)
+                        }
+                        Some(Ok(None)) => ", no corner combos (firmware from before 2026-11-20)".into(),
+                        Some(Err(e)) => format!(", reading the corner combos failed: {e}"),
+                    };
+                    wr_core::info!(
+                        "{} found: firmware {}{}{}",
+                        match kind {
+                            DeviceKind::Keyboard => "Keyboard",
+                            DeviceKind::Macropad => "Macropad",
+                        },
+                        info.build.describe(),
+                        if keymap.is_some() { "" } else { ", keymap read failed" },
+                        combos_note
+                    );
+                    let combos = combos_read.and_then(|r| r.ok().flatten());
                     self.open.insert(key(kind), Open { dev, info, leds, keymap, combos, led_cal, shortcuts });
                     added = true;
                 }

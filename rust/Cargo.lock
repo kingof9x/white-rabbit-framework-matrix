@@ -6282,6 +6282,7 @@ dependencies = [
  "hidapi",
  "tiny-skia 0.11.4",
  "windows-sys 0.60.2",
+ "wr-core",
  "wr-music",
 ]
 
