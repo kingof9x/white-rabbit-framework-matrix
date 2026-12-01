@@ -251,6 +251,8 @@ impl Status {
 /// write so the status doesn't need to re-read them from the device.
 struct Open {
     dev: Device,
+    /// Its painted keys are switched off for now (see `Engine::sync_paint`).
+    paint_hidden: bool,
     info: DeviceInfo,
     leds: Vec<LedPoint>,
     keymap: Option<Keymap>,
@@ -457,6 +459,7 @@ impl Engine {
                         self.set_battery(BatteryLook::Off);
                         self.stop_audio();
                         self.stop_linked();
+                        self.sync_paint();
                         return;
                     }
                     Ok(c) => self.handle(c),
@@ -470,6 +473,8 @@ impl Engine {
             if !all_ready && self.last_scan.is_none_or(|t| t.elapsed() >= SCAN_INTERVAL) {
                 self.scan();
             }
+            // Step 2b: painted keys step aside while the audio show or the battery picture draws.
+            self.sync_paint();
             // Step 3: the audio show wins over a Linked effect (starting one stops the other anyway).
             if self.audio.is_some() {
                 self.render_audio();
@@ -632,7 +637,10 @@ impl Engine {
                 self.sync_clocks();
             }
             Command::SetPaint { kind, leds, mode, save } => {
-                if let Some(o) = self.open.get(&key(kind)) {
+                if let Some(o) = self.open.get_mut(&key(kind)) {
+                    // New painting shows straight away; `sync_paint` hides it again on its next
+                    // round if the audio show or the battery picture is drawing.
+                    o.paint_hidden = false;
                     // All paint messages, then the mode, then (optionally) save, sent back to back.
                     let mut msgs = proto::encode_paint(&leds);
                     msgs.push(proto::paint_ctrl(mode.op()));
@@ -801,7 +809,10 @@ impl Engine {
                         combos_note
                     );
                     let combos = combos_read.and_then(|r| r.ok().flatten());
-                    self.open.insert(key(kind), Open { dev, info, leds, keymap, combos, led_cal, shortcuts });
+                    self.open.insert(
+                        key(kind),
+                        Open { dev, paint_hidden: false, info, leds, keymap, combos, led_cal, shortcuts },
+                    );
                     added = true;
                 }
                 Found::Stock(kind) => stock.push(kind),
@@ -1050,6 +1061,35 @@ impl Engine {
             .map(|o| o.dev.kind)
             .filter(|k| *k != DeviceKind::Macropad || self.battery == BatteryLook::Off)
             .collect()
+    }
+
+    /// Painted keys (Lighting page) are drawn by the device on top of everything, the PC's frames
+    /// included, so painted keys stayed lit through the audio show and covered the battery picture
+    /// (Callum's red top corners). While the audio show runs, or the macropad shows the battery, the
+    /// device's painting is switched off (Clear only changes its working copy) and afterwards
+    /// reloaded from what it has saved. Linked effects keep the painting, as before.
+    /// Called every loop; sends something only when a device's state has to change.
+    fn sync_paint(&mut self) {
+        let audio = self.audio.is_some();
+        let battery = self.battery != BatteryLook::Off;
+        let mut failed = None;
+        for o in self.open.values_mut() {
+            let hide = audio || (o.dev.kind == DeviceKind::Macropad && battery);
+            if hide == o.paint_hidden {
+                continue;
+            }
+            let op = if hide { proto::PaintOp::Clear } else { proto::PaintOp::Reload };
+            match o.dev.transact(&proto::paint_ctrl(op)) {
+                Ok(_) => o.paint_hidden = hide,
+                Err(e) => {
+                    failed = Some((o.dev.kind, e));
+                    break;
+                }
+            }
+        }
+        if let Some((kind, e)) = failed {
+            self.fail(kind, e);
+        }
     }
 
     /// The macropad is open and shows the battery.
