@@ -3,7 +3,8 @@
 //!
 //! The keyboard repository rebuilds its firmware after every merge and puts it in a pre-release
 //! called `firmware-latest`, so this gets the firmware built from the newest code without anyone
-//! making a numbered release. If that pre-release isn't there, the newest numbered release is used.
+//! making a numbered release. The newest numbered release is checked too, and whichever file has
+//! the higher build number is used (see `latest_asset` for why).
 //!
 //! Who calls it and where it runs: `flash::run` (on the flashing thread) calls `latest_asset` to get
 //! the file it will copy to the device, and the Firmware page's "Check for updates" button calls
@@ -86,20 +87,42 @@ fn release(which: &str) -> Result<Option<Value>, String> {
     }
 }
 
-/// What the newest firmware is called ("the newest firmware (2026-11-23, abc1234)" or
-/// "version 2.0") and its file called `file` (a device's firmware).
+/// What the newest firmware is called ("the newest firmware build 54 (2026-11-23, abc1234)" or
+/// "version 2.1") and its file called `file` (a device's firmware).
+///
+/// Looks in both places firmware is published: the rolling `firmware-latest` pre-release and the
+/// newest numbered release. Both files are downloaded and the one with the higher build number
+/// (read from inside the file) wins; on a tie the pre-release wins. Both are checked because the
+/// pre-release can hold firmware older than the numbered release (on 2026-11-24 a re-run of an old
+/// build put firmware from before build numbers there, while version 2.1 had build 53), and then
+/// installing it made the Firmware page say "an older build from before build numbers" for good.
+/// A place that has no release or no such file is skipped; if neither has one, that is the error.
 #[cfg(windows)]
 pub fn latest_asset(file: &str) -> Result<(String, Vec<u8>), String> {
+    let mut found = Vec::new();
+    let mut first_error = None;
+    for which in [format!("tags/{NEWEST_TAG}"), "latest".to_string()] {
+        // A network error on one place is kept and the other place is still tried.
+        match release(&which).and_then(|r| r.map(|r| download(&r, file)).transpose()) {
+            Ok(Some(got)) => found.push(got),
+            Ok(None) => {}
+            Err(e) => {
+                wr_core::info!("Keyboard firmware: {which}: {e}");
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    best(found)
+        .ok_or_else(|| first_error.unwrap_or_else(|| "No keyboard firmware has been built on GitHub yet.".into()))
+}
+
+/// Downloads `release`'s file called `file`: its label (from `pick`) and its bytes.
+#[cfg(windows)]
+fn download(release: &Value, file: &str) -> Result<(String, Vec<u8>), String> {
     use std::time::Duration;
-    // Prefer the rolling `firmware-latest` pre-release; fall back to the newest numbered release only
-    // if the pre-release doesn't exist at all (a network error stops here instead, via `?`).
-    let found = match release(&format!("tags/{NEWEST_TAG}"))? {
-        Some(r) => r,
-        None => release("latest")?.ok_or("No keyboard firmware has been built on GitHub yet.")?,
-    };
     // Find the file's link, then download it. GitHub answers that link with a redirect to its file
     // store, which the client follows. 60 s allows for a slow connection; a .uf2 is a few hundred KB.
-    let (label, url) = pick(&found, file)?;
+    let (label, url) = pick(release, file)?;
     let mut reply = crate::pages::updates::agent(Duration::from_secs(60))
         .get(&url)
         .header("User-Agent", "WhiteRabbit")
@@ -114,6 +137,29 @@ pub fn latest_asset(file: &str) -> Result<(String, Vec<u8>), String> {
         .read_to_vec()
         .map_err(|e| format!("Download failed: {e}"))?;
     Ok((label, data))
+}
+
+/// How a firmware file ranks when choosing what to install: a numbered build by its number, above a
+/// test build, above a file without a number (firmware from before build numbers).
+fn rank(build: Option<FirmwareBuild>) -> u32 {
+    match build {
+        Some(FirmwareBuild::Build(n)) => n as u32 + 2,
+        Some(FirmwareBuild::Test) => 1,
+        Some(FirmwareBuild::Older) | None => 0,
+    }
+}
+
+/// The downloaded file with the highest build number (the first one on a tie), or None if empty.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn best(found: Vec<(String, Vec<u8>)>) -> Option<(String, Vec<u8>)> {
+    let mut best: Option<(u32, (String, Vec<u8>))> = None;
+    for f in found {
+        let r = rank(super::flash::uf2_build(&f.1));
+        if best.as_ref().is_none_or(|(b, _)| r > *b) {
+            best = Some((r, f));
+        }
+    }
+    best.map(|(_, f)| f)
 }
 
 /// The newest firmware for a device on GitHub: what it is called, and its build number when the
@@ -195,6 +241,27 @@ mod tests {
         assert!(!compare(Some(FirmwareBuild::Test), &b14).1, "a test build is left alone");
         assert!(!compare(Some(FirmwareBuild::Older), &newest(None)).1, "no number: can't tell");
         assert_eq!(compare(Some(FirmwareBuild::Build(12)), &b14).0, "Build 14 is available (you have build 12).");
+    }
+
+    /// The newer file wins wherever it is published: a numbered release beats a pre-release without a
+    /// build number (what happened on 2026-11-24), a higher build beats a lower one, a tie keeps the first.
+    #[test]
+    fn picks_the_highest_build() {
+        let uf2 = |build: Option<u16>| {
+            let mut p = vec![0u8; 40];
+            if let Some(n) = build {
+                p.extend(b"F16FW-BUILD");
+                p.extend(n.to_le_bytes());
+            }
+            super::super::flash::test_uf2(&p, super::super::flash::RP2040_FAMILY)
+        };
+        let f = |label: &str, b| (label.to_string(), uf2(b));
+        assert_eq!(best(vec![f("latest", None), f("v2.1", Some(53))]).unwrap().0, "v2.1");
+        assert_eq!(best(vec![f("latest", Some(54)), f("v2.1", Some(53))]).unwrap().0, "latest");
+        assert_eq!(best(vec![f("latest", Some(53)), f("v2.1", Some(53))]).unwrap().0, "latest");
+        assert_eq!(best(vec![f("latest", None), f("v2.0", None)]).unwrap().0, "latest");
+        assert_eq!(best(vec![f("latest", Some(0)), f("v2.0", None)]).unwrap().0, "latest", "test build over none");
+        assert!(best(vec![]).is_none());
     }
 
     /// A numbered release is called "version X" (the "v" is dropped), and only an exactly named file counts.
