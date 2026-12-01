@@ -156,6 +156,7 @@ export component AppWindow inherits Window {
     property <string> page: App.page;
     changed page => {
         App.page-shown(page);
+        if page != "firmware" { Kb.fw-highlight = -1; }
         Kb.page = page == "kbaudio" ? "audio" : page == "kbsetup" ? "setup" : page;
     }
 

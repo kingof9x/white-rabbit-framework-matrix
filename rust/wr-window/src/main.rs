@@ -380,6 +380,18 @@ pub fn shoot_action(ui: &AppWindow, _ctx: &Rc<app::Ctx>, action: &str) {
                 }
             }
         }
+        // kb-goto-firmware:N is the Key mapping page's "Update firmware" button: the Firmware page,
+        // pointing at device N (0 keyboard, 1 macropad); kb-goto-firmware:N:confirm also presses it
+        a if a.starts_with("kb-goto-firmware:") => {
+            let mut parts = a[17..].split(':');
+            let which: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let kb = ui.global::<crate::Kb>();
+            kb.set_fw_highlight(which);
+            ui.global::<App>().set_page("firmware".into());
+            if parts.next() == Some("confirm") {
+                kb.set_confirm_flash(which);
+            }
+        }
         // updates-demo:CASE fills Settings > Updates with sample answers (no panels or internet needed)
         a if a.starts_with("updates-demo:") => pages::updates::demo(ui, _ctx, &a[13..]),
         // game:N starts a game on the Games & patterns page

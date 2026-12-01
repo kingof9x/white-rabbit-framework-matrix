@@ -3,6 +3,7 @@
 import { Button, ComboBox, LineEdit } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { Kb } from "state.slint";
+import { App } from "../state.slint";
 import { Card, Group, Hint, Body, RadioButton, CheckBox, Status, Switch } from "../widgets.slint";
 import { OnOff } from "parts.slint";
 
@@ -90,7 +91,7 @@ export component KbKeysPage inherits VerticalLayout {
             RadioButton { text: "Shortcuts (volume, brightness…)"; checked: Kb.fn-lock == 0; clicked => { Kb.fn-lock-chosen(false); } }
             RadioButton { text: "F1 to F12"; checked: Kb.fn-lock == 1; clicked => { Kb.fn-lock-chosen(true); } }
         }
-        if Kb.fn-lock < 0: Button { text: "Update firmware"; clicked => { Kb.page = "firmware"; } }
+        if Kb.fn-lock < 0: Button { text: "Update firmware"; clicked => { Kb.fw-highlight = 0; App.page = "firmware"; } }
     }
     Group {
         title: "Add or change a key binding";
@@ -180,7 +181,7 @@ export component KbKeysPage inherits VerticalLayout {
         title: "F12 shortcuts";
         help: Kb.shortcuts-known ? "Hold F12 and press → or ← for the next or previous effect, ↓ for your saved effect, ↑ for audio reactivity. This switch only turns these on or off: to change what F12 itself does, pick F12 (Framework logo key) under Add or change a key binding." : "Needs the latest keyboard firmware: update it on the Firmware page.";
         if Kb.shortcuts-known || !Kb.kb-present: OnOff { checked: Kb.shortcuts-on; enabled: Kb.shortcuts-known; toggled(v) => { Kb.shortcuts-toggled(v); } }
-        if !Kb.shortcuts-known && Kb.kb-present: Button { text: "Update firmware"; clicked => { Kb.page = "firmware"; } }
+        if !Kb.shortcuts-known && Kb.kb-present: Button { text: "Update firmware"; clicked => { Kb.fw-highlight = 0; App.page = "firmware"; } }
     }
     Card {
         icon: @image-url("../icons/target_arrow.svg");
@@ -219,5 +220,9 @@ export component KbKeysPage inherits VerticalLayout {
         }
         if Kb.combo-bottom-app-shown: AppPath { path <=> Kb.combo-bottom-app; edited(t) => { Kb.combo-app-edited(1, t); } browse => { Kb.combo-app-browse(1); } }
         if !Kb.combos-known: Hint { text: Kb.mod-present ? "Install the latest macropad firmware (Firmware page) to change the combos." : "Connect the macropad to change the combos."; }
+        if !Kb.combos-known && Kb.mod-present: HorizontalLayout {
+            alignment: start;
+            Button { text: "Update firmware"; clicked => { Kb.fw-highlight = 1; App.page = "firmware"; } }
+        }
     }
 }
