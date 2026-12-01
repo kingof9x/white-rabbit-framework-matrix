@@ -513,6 +513,16 @@ impl Engine {
                     let res = proto::set_state(&state, save, o.info.effect_count)
                         .map_err(device::DeviceError::from)
                         .and_then(|r| o.dev.transact(&r));
+                    // Choosing a firmware effect takes the device out of host mode, which silently
+                    // stopped the battery picture when the Lighting page sent the macropad its look.
+                    // If the PC is still drawing this device, put it straight back into host mode:
+                    // the new look is kept for when the PC stops.
+                    let res = res.and_then(|_| {
+                        if self.pc_draws(kind) {
+                            o.dev.transact(&proto::set_host_mode(true))?;
+                        }
+                        Ok(())
+                    });
                     match res {
                         Ok(_) => {
                             if save {
@@ -1092,6 +1102,14 @@ impl Engine {
         }
     }
 
+    /// The PC is drawing this device right now (audio show, Linked effect, or the battery picture on
+    /// the macropad), so it has to stay in host mode.
+    fn pc_draws(&self, kind: DeviceKind) -> bool {
+        self.audio.is_some()
+            || (self.linked.is_some() && (kind == DeviceKind::Keyboard || self.battery == BatteryLook::Off))
+            || (kind == DeviceKind::Macropad && self.battery != BatteryLook::Off)
+    }
+
     /// The macropad is open and shows the battery.
     fn shows_battery(&self) -> bool {
         self.battery != BatteryLook::Off && self.open.contains_key(&key(DeviceKind::Macropad))
@@ -1316,6 +1334,21 @@ mod tests {
         wait_for(&h, "the macropad back on its own effect", |s| {
             s.battery_colors.is_empty() && macropad(s).is_some_and(|d| !d.streaming)
         });
+        h.shutdown();
+    }
+
+    /// Sending the macropad a firmware look (the Lighting page does this) while it shows the battery
+    /// keeps it in host mode, so the battery picture carries on.
+    #[test]
+    fn the_battery_survives_the_lighting_page() {
+        let mut h = start(|| {}, true);
+        wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
+        h.send(Command::SetBattery(BatteryLook::BarGraph));
+        wait_for(&h, "the macropad in host mode", |s| macropad(s).is_some_and(|d| d.streaming));
+        h.send(Command::SetState { kind: DeviceKind::Macropad, state: proto::LightState::default(), save: false });
+        // The status is read from the devices once a second
+        thread::sleep(Duration::from_millis(1500));
+        assert!(macropad(&h.status.lock().unwrap()).is_some_and(|d| d.streaming), "still drawing the battery");
         h.shutdown();
     }
 }
