@@ -92,7 +92,7 @@ const UF2_MAGIC_END: u32 = 0x0AB1_6F30;
 /// Flag bit meaning "the word at byte 28 is a chip family ID" (rather than a file size).
 const UF2_FAMILY_PRESENT: u32 = 0x0000_2000;
 /// The family ID registered for the RP2040; the boot program ignores blocks for other families.
-const RP2040_FAMILY: u32 = 0xE48B_FF56;
+pub(crate) const RP2040_FAMILY: u32 = 0xE48B_FF56;
 
 /// Reads the little-endian 32-bit number at byte `at` of `b`. Panics if fewer than 4 bytes are left,
 /// so callers only use it on whole 512-byte blocks.
@@ -323,39 +323,46 @@ pub fn run(
     report(Progress::Done(format!("The {name} now has {what}.")));
 }
 
+/// A UF2 file for tests holding `payload` (padded with zeros to whole 256-byte blocks).
+///
+/// Every header field is filled in the way a real RP2040 UF2 does (flash starts at 0x1000_0000).
+#[cfg(test)]
+pub fn test_uf2(payload: &[u8], family: u32) -> Vec<u8> {
+    let mut payload = payload.to_vec();
+    payload.resize(payload.len().div_ceil(256).max(1) * 256, 0);
+    let blocks = (payload.len() / 256) as u32;
+    let mut out = vec![];
+    for (i, chunk) in payload.chunks(256).enumerate() {
+        let mut b = vec![0u8; 512];
+        for (at, v) in [
+            (0, UF2_MAGIC_START0),
+            (4, UF2_MAGIC_START1),
+            (8, UF2_FAMILY_PRESENT),
+            (12, 0x1000_0000 + 256 * i as u32),
+            (16, 256),
+            (20, i as u32),
+            (24, blocks),
+            (28, family),
+            (508, UF2_MAGIC_END),
+        ] {
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[32..32 + chunk.len()].copy_from_slice(chunk);
+        out.extend(b);
+    }
+    out
+}
+
 /// Tests for the UF2 checks, using small UF2 files built in memory.
 #[cfg(test)]
 mod tests {
     use super::*;
 
     /// A UF2 file whose payload holds `text` as a USB (UTF-16) string.
-    ///
-    /// It is 512 bytes of payload (300 zero bytes, the text, then zeros) split into two 256-byte blocks
-    /// with every header field filled in the way a real RP2040 UF2 does (flash starts at 0x1000_0000).
     fn fake_uf2(text: &str, family: u32) -> Vec<u8> {
         let mut payload = vec![0u8; 300];
         payload.extend(text.encode_utf16().flat_map(|c| c.to_le_bytes()));
-        payload.resize(512, 0);
-        let mut out = vec![];
-        for (i, chunk) in payload.chunks(256).enumerate() {
-            let mut b = vec![0u8; 512];
-            for (at, v) in [
-                (0, UF2_MAGIC_START0),
-                (4, UF2_MAGIC_START1),
-                (8, UF2_FAMILY_PRESENT),
-                (12, 0x1000_0000 + 256 * i as u32),
-                (16, 256),
-                (20, i as u32),
-                (24, 2),
-                (28, family),
-                (508, UF2_MAGIC_END),
-            ] {
-                b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-            }
-            b[32..32 + chunk.len()].copy_from_slice(chunk);
-            out.extend(b);
-        }
-        out
+        test_uf2(&payload, family)
     }
 
     /// Keyboard, macropad and ISO keyboard firmware are each accepted only for the right device.
