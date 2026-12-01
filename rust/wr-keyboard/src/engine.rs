@@ -380,6 +380,11 @@ struct Engine {
     charge_read: Option<Instant>,
     /// When the last battery frame was sent.
     battery_frame: Instant,
+    /// The charge last written to the log (only changes are logged).
+    charge_logged: Option<Option<Charge>>,
+    /// Corner combos: when the last retry was, and how many were made, for a macropad whose first
+    /// read failed (so the Macropad page's switch doesn't stay greyed out for good).
+    combos_retry: (Instant, u8),
 }
 
 /// The key of a device in `Engine::open`.
@@ -428,6 +433,8 @@ impl Engine {
             charge: None,
             charge_read: None,
             battery_frame: Instant::now(),
+            charge_logged: None,
+            combos_retry: (Instant::now(), 0),
         }
     }
 
@@ -819,16 +826,47 @@ impl Engine {
     /// Something went wrong talking to a device: assume it was unplugged.
     /// Closes the device (dropping it closes the USB handle) so the next scan can find it again.
     fn fail(&mut self, kind: DeviceKind, e: device::DeviceError) {
+        wr_core::warn!("{} stopped answering: {e}; looking for it again", kind.name());
         self.open.remove(&key(kind));
         self.rebuild_layout();
         self.status.lock().unwrap().message = Some(format!("{} disconnected: {e}", kind.name()));
         self.refresh();
     }
 
+    /// Reads the macropad's corner combos again if the read when it was found failed: up to five
+    /// more tries, five seconds apart. Each result goes to the log.
+    fn retry_combos(&mut self) {
+        let Some(o) = self.open.get_mut(&key(DeviceKind::Macropad)) else {
+            self.combos_retry = (Instant::now(), 0);
+            return;
+        };
+        let (last, tries) = self.combos_retry;
+        if o.combos.is_some() || tries >= 5 || last.elapsed() < Duration::from_secs(5) {
+            return;
+        }
+        self.combos_retry = (Instant::now(), tries + 1);
+        match o.dev.combos() {
+            Ok(Some(c)) => {
+                wr_core::info!(
+                    "Macropad corner combos read on try {} (top corners show the layer: {})",
+                    tries + 2,
+                    c.corner_lights
+                );
+                o.combos = Some(c);
+            }
+            Ok(None) => {
+                wr_core::info!("Macropad: no corner combos (firmware from before 2026-11-20)");
+                self.combos_retry.1 = 5;
+            }
+            Err(e) => wr_core::warn!("Macropad: reading the corner combos failed again: {e}"),
+        }
+    }
+
     /// Re-reads INFO and STATE from every open device and publishes a fresh [`Status`]. Also records
     /// which devices are missing or on stock firmware. Calls `repaint`.
     fn refresh(&mut self) {
         self.last_refresh = Instant::now();
+        self.retry_combos();
         let kinds: Vec<DeviceKind> = self.open.values().map(|o| o.dev.kind).collect();
         let mut updates = Vec::new();
         for kind in kinds {
@@ -1030,6 +1068,8 @@ impl Engine {
         if was == look {
             return;
         }
+        wr_core::info!("Macropad battery picture: {}", look.key());
+        self.charge_logged = None;
         if let Some(o) = self.open.get(&key(DeviceKind::Macropad)) {
             let host = look != BatteryLook::Off || self.linked.is_some() || self.audio.is_some();
             if was == BatteryLook::Off || !host {
@@ -1061,6 +1101,23 @@ impl Engine {
         } else if self.charge_read.is_none_or(|r| r.elapsed() >= BATTERY_READ_INTERVAL) {
             self.charge = battery::read();
             self.charge_read = Some(Instant::now());
+            // Log the first reading and every change of 5% or more, or of charging / no battery.
+            let changed = match (self.charge_logged, self.charge) {
+                (Some(Some(a)), Some(b)) => a.charging != b.charging || a.percent.abs_diff(b.percent) >= 5,
+                (Some(None), None) => false,
+                _ => true,
+            };
+            if changed {
+                match self.charge {
+                    Some(c) => wr_core::info!(
+                        "Battery for the macropad: {}%{}",
+                        c.percent,
+                        if c.charging { ", charging" } else { "" }
+                    ),
+                    None => wr_core::warn!("Battery for the macropad: Windows gives no battery reading"),
+                }
+                self.charge_logged = Some(self.charge);
+            }
         }
         let Some(o) = self.open.get(&key(DeviceKind::Macropad)) else {
             return;
