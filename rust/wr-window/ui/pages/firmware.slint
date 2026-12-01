@@ -22,6 +22,14 @@ export global FirmwarePage {
 
 export component FirmwareView inherits VerticalLayout {
     spacing: 12px;
+    // Sent here by an "Update firmware" button (Key mapping): the keyboard and macropad come first,
+    // so the highlighted button is in view without scrolling.
+    if Kb.fw-highlight >= 0: VerticalLayout {
+        spacing: 8px;
+        padding-bottom: 14px;
+        SectionTitle { text: "Keyboard and macropad"; }
+        KbFirmwareView { }
+    }
     Group {
         title: "Installed firmware";
         for line in FirmwarePage.installed: Body { text: line; }
@@ -66,7 +74,7 @@ export component FirmwareView inherits VerticalLayout {
             Button { text: "Wake"; clicked => { FirmwarePage.sleep(false); } }
         }
     }
-    if Kb.kb-present || Kb.mod-present || Kb.waiting-drive != "" || Kb.flash-busy: VerticalLayout {
+    if Kb.fw-highlight < 0 && (Kb.kb-present || Kb.mod-present || Kb.waiting-drive != "" || Kb.flash-busy): VerticalLayout {
         spacing: 8px;
         padding-top: 14px;
         SectionTitle { text: "Keyboard and macropad"; }

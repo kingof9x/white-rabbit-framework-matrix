@@ -149,6 +149,9 @@ export global Kb {
     callback rescan();
     // Firmware updates from the app: which device (0 keyboard, 1 macropad), what it is doing.
     in-out property <int> confirm-flash: -1;
+    // The device the Firmware page points at after an "Update firmware" button elsewhere (Key
+    // mapping) sent the user there: 0 keyboard, 1 macropad, -1 none. Cleared on leaving that page.
+    in-out property <int> fw-highlight: -1;
     in property <int> flash-which: -1;
     in property <bool> flash-busy;
     in property <bool> flash-failed;

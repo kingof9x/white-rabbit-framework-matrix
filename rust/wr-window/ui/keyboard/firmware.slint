@@ -20,17 +20,43 @@ component Device inherits Group {
     property <string> installed: root.which == 0 ? Kb.kb-fw-installed : Kb.mod-fw-installed;
     property <string> check: root.which == 0 ? Kb.kb-fw-check : Kb.mod-fw-check;
     property <string> update-label: root.which == 0 ? Kb.kb-fw-update-label : Kb.mod-fw-update-label;
+    // The user came here from an "Update firmware" button for this device: outline it and say
+    // which button to press.
+    property <bool> pointed: Kb.fw-highlight == root.which;
+    border-width: pointed ? 2px : 1px;
+    border-color: pointed ? Theme.accent : Theme.card-border;
     VerticalLayout {
         spacing: 8px;
         if root.installed != "": Body { text: root.installed; }
         if root.check != "": Body { text: root.check; color: root.update-label != "" ? Theme.accent : Theme.text2; }
+        if pointed && !confirming && !Kb.flash-busy: Text {
+            text: "Next: press Update firmware below to put the newest firmware on your " + (root.which == 0 ? "keyboard" : "macropad") + ".";
+            color: Theme.accent;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if pointed && confirming: Text {
+            text: "Last step: press Yes, update it.";
+            color: Theme.accent;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
         if !confirming: HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            AccentButton {
-                text: root.update-label != "" ? root.update-label : "Update firmware";
-                enabled: !Kb.flash-busy;
-                clicked => { Kb.confirm-flash = root.which; Kb.confirm-bootloader = -1; }
+            // A ring around the button while this device is pointed at
+            Rectangle {
+                border-width: root.pointed ? 3px : 0px;
+                border-color: Theme.accent;
+                border-radius: Theme.small-radius + 4px;
+                HorizontalLayout {
+                    padding: root.pointed ? 4px : 0px;
+                    AccentButton {
+                        text: root.update-label != "" ? root.update-label : "Update firmware";
+                        enabled: !Kb.flash-busy;
+                        clicked => { Kb.confirm-flash = root.which; Kb.confirm-bootloader = -1; }
+                    }
+                }
             }
             Button {
                 text: "Use a .uf2 file…";
@@ -45,7 +71,7 @@ component Device inherits Group {
         if confirming: HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            AccentButton { text: "Yes, update it"; clicked => { Kb.confirm-flash = -1; Kb.flash-latest(root.which); } }
+            AccentButton { text: "Yes, update it"; clicked => { Kb.confirm-flash = -1; Kb.fw-highlight = -1; Kb.flash-latest(root.which); } }
             Button { text: "Cancel"; clicked => { Kb.confirm-flash = -1; } }
         }
         if Kb.flash-which == root.which && Kb.flash-status != "": FlashStatus { which: root.which; }
