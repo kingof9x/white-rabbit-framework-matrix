@@ -19,7 +19,7 @@ export component KbMacropadPage inherits VerticalLayout {
     Card {
         icon: @image-url("../icons/target_arrow.svg");
         title: "Layer color on the top corners";
-        help: Kb.combos-known ? "The two top corner keys stay cyan on layer A and orange on layer B. Off: they follow the effect, and the whole macropad flashes the layer color when you switch." : "Needs the latest macropad firmware: update it on the Firmware page.";
+        help: Kb.combos-known ? "The two top corner keys stay cyan on layer A and orange on layer B. Off: they follow the effect, and the whole macropad flashes the layer color when you switch." : (Kb.mod-present ? "Your macropad's firmware is too old for this switch. Old firmware always lights the two top corner keys in the layer color, even during the audio show. Update the macropad on the Firmware page to choose." : "Connect the macropad to change this.");
         OnOff { checked: Kb.corner-lights; enabled: Kb.combos-known; toggled(v) => { Kb.corner-lights-toggled(v); } }
     }
     Card {

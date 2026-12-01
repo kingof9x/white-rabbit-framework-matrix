@@ -27,6 +27,13 @@ pub const GAP: f32 = 0.6;
 /// QMK's LED coordinate range.
 const QMK_MAX_X: f32 = 224.0;
 const QMK_MAX_Y: f32 = 64.0;
+/// Where the macropad's bottom row is put, in QMK's y units. Framework's tables put the keyboard's
+/// bottom row (space bar, arrows) at about y = 60, but the macropad's at the very edge, y = 64.
+/// Drawn as they are, the macropad's bottom row sat lower than the keyboard's, so bar-style shows
+/// (which light everything below the level) lit it even in silence and filled every macropad row
+/// sooner than the matching keyboard row. Squeezing the macropad's 0..64 into 0..60 lines its rows
+/// up with the keyboard's.
+const MACROPAD_BOTTOM_Y: f32 = 60.0;
 
 /// Which side of the keyboard the macropad is fitted (set on the Setup page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -64,8 +71,10 @@ pub struct CombinedLayout {
 }
 
 /// Maps one LED from QMK's grid onto a device `size` key units big, shifted right by `offset_x`.
-fn scale(p: &LedPoint, size: (f32, f32), offset_x: f32) -> Point {
-    Point { x: offset_x + p.x as f32 / QMK_MAX_X * size.0, y: p.y as f32 / QMK_MAX_Y * size.1 }
+/// `bottom_y` is the QMK y of the device's bottom row: it lands on the keyboard's bottom-row height.
+fn scale(p: &LedPoint, size: (f32, f32), offset_x: f32, bottom_y: f32) -> Point {
+    let y = p.y as f32 / QMK_MAX_Y * MACROPAD_BOTTOM_Y / bottom_y;
+    Point { x: offset_x + p.x as f32 / QMK_MAX_X * size.0, y: y * size.1 }
 }
 
 impl CombinedLayout {
@@ -87,8 +96,8 @@ impl CombinedLayout {
             (false, false) => 0.0,
         };
         Self {
-            keyboard: keyboard.iter().map(|p| scale(p, KEYBOARD_SIZE, kb_x)).collect(),
-            macropad: macropad.iter().map(|p| scale(p, MACROPAD_SIZE, pad_x)).collect(),
+            keyboard: keyboard.iter().map(|p| scale(p, KEYBOARD_SIZE, kb_x, MACROPAD_BOTTOM_Y)).collect(),
+            macropad: macropad.iter().map(|p| scale(p, MACROPAD_SIZE, pad_x, QMK_MAX_Y)).collect(),
             width,
             height: KEYBOARD_SIZE.1,
         }
@@ -149,5 +158,26 @@ mod tests {
         assert_eq!(l.width, MACROPAD_SIZE.0);
         assert!(l.led(DeviceKind::Keyboard, 0).is_none());
         assert!(l.led(DeviceKind::Macropad, 0).is_some());
+    }
+
+    /// With the real LED tables, the macropad's bottom row sits at the keyboard's bottom-row height,
+    /// so the audio show's bars light both the same: in silence the macropad's bottom row is dark,
+    /// like the keyboard's.
+    #[test]
+    fn macropad_rows_line_up_with_the_keyboard() {
+        use crate::audio::{AudioLook, AudioShow};
+        use crate::keys::{firmware_leds, KEYBOARD_LEDS, MACROPAD_LEDS};
+        let l =
+            CombinedLayout::new(&firmware_leds(&KEYBOARD_LEDS), &firmware_leds(&MACROPAD_LEDS), MacropadSide::Right);
+        let low = |v: &[Point]| v.iter().map(|p| p.y).fold(0.0f32, f32::max);
+        let kb_bottom = l.keyboard.iter().filter(|p| p.y > 4.5).map(|p| p.y).sum::<f32>()
+            / l.keyboard.iter().filter(|p| p.y > 4.5).count() as f32;
+        assert!((low(&l.macropad) - kb_bottom).abs() < 0.1, "pad {} vs keyboard {}", low(&l.macropad), kb_bottom);
+        let mut show = AudioShow::new(AudioLook::Spectrum);
+        for _ in 0..30 {
+            show.update(&[0.0; 16], 1.0 / 30.0);
+        }
+        let pad = show.render(&l.macropad, l.width, l.height);
+        assert!(pad.iter().all(|c| c.iter().all(|&v| v < 20)), "macropad dark in silence: {pad:?}");
     }
 }

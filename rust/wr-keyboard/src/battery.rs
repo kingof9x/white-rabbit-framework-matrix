@@ -55,12 +55,14 @@ pub struct Charge {
     pub charging: bool,
 }
 
-const GREEN: Rgb = [40, 255, 40];
+/// Pure green, the same green the keyboard shows (the audio show's level-meter green). An earlier
+/// [40, 255, 40] mixed in red and blue, which on the LEDs looked a washed-out mint.
+const GREEN: Rgb = [0, 255, 0];
 const YELLOW: Rgb = [255, 215, 0];
 const ORANGE: Rgb = [255, 120, 0];
 const RED: Rgb = [255, 30, 20];
 /// The battery shape's empty part: very dim green, so the outline stays visible.
-const EMPTY: Rgb = [8, 48, 10];
+const EMPTY: Rgb = [0, 48, 0];
 const OFF: Rgb = [0, 0, 0];
 
 /// Yellow at 30% and below, orange at 20%, red at 10%; `green` above that.
