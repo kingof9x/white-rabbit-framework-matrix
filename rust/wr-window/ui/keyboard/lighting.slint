@@ -35,6 +35,8 @@ export component KbLightingPage inherits VerticalLayout {
         spacing: 8px;
         Status { text: Kb.deck-caption; vertical-alignment: center; horizontal-stretch: 1; }
         if Kb.pc-live: Button { text: "Stop"; clicked => { Kb.stop-pc(); } }
+        // Audio reactivity is paused while this page is open; this turns it off for good.
+        if Kb.audio-on: Button { text: "Turn off audio reactivity"; clicked => { Kb.audio-toggled(false); } }
         AccentButton { text: "Save as default"; clicked => { Kb.send-show(true); } }
     }
     if Kb.has-module: Card {

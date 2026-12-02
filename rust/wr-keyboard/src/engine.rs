@@ -1351,4 +1351,18 @@ mod tests {
         assert!(macropad(&h.status.lock().unwrap()).is_some_and(|d| d.streaming), "still drawing the battery");
         h.shutdown();
     }
+
+    /// With the battery on the macropad, a look sent to the keyboard (Lighting page sliders) still
+    /// reaches the keyboard.
+    #[test]
+    fn keyboard_looks_still_apply_with_the_battery_on() {
+        let mut h = start(|| {}, true);
+        wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
+        h.send(Command::SetBattery(BatteryLook::Shape));
+        wait_for(&h, "the macropad in host mode", |s| macropad(s).is_some_and(|d| d.streaming));
+        let state = proto::LightState { val: 77, ..Default::default() };
+        h.send(Command::SetState { kind: DeviceKind::Keyboard, state, save: false });
+        wait_for(&h, "the keyboard's new brightness", |s| keyboard(s).is_some_and(|d| d.state.val == 77));
+        h.shutdown();
+    }
 }
