@@ -77,6 +77,17 @@ impl Panel {
     }
 }
 
+/// `first`, then any panel of `more` not already in it (by port). Used by Stop to give back both the
+/// panels ticked now and the ones a game or picture started on.
+pub fn merge(mut first: Vec<Panel>, more: Vec<Panel>) -> Vec<Panel> {
+    for p in more {
+        if !first.iter().any(|f| f.device == p.device) {
+            first.push(p);
+        }
+    }
+    first
+}
+
 /// Which ports the layout file pins to each side.
 ///
 /// The layout file (the user's, else the one bundled with the app) can pin a side to a port name or
@@ -451,5 +462,19 @@ mod tests {
         p.nickname = "Desk".into();
         assert_eq!(p.label(), "Desk (left, COM4)");
         assert_eq!(p.called(), "left panel (Desk)");
+    }
+
+    /// Stop gives back the ticked panels and the ones a game started on, each once.
+    #[test]
+    fn merge_keeps_each_port_once() {
+        let p = |side: &str, device: &str| Panel {
+            side: side.into(),
+            device: device.into(),
+            location: None,
+            nickname: String::new(),
+        };
+        let merged = merge(vec![p("left", "COM3")], vec![p("left", "COM3"), p("right", "COM4")]);
+        assert_eq!(merged.iter().map(|p| p.device.as_str()).collect::<Vec<_>>(), ["COM3", "COM4"]);
+        assert_eq!(merge(Vec::new(), vec![p("right", "COM4")]).len(), 1);
     }
 }

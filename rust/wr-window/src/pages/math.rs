@@ -69,6 +69,8 @@ struct Run {
     shared: Arc<Mutex<Shared>>,
     /// The frame version last put in the preview.
     shown: u64,
+    /// The panels it started on, so Stop gives them back even if one was unticked meanwhile.
+    panels: Vec<Panel>,
 }
 
 /// What can be started again when the layout changes: (title, how to make the steps).
@@ -204,7 +206,7 @@ fn play(app: &AppWindow, title: &str, make: Rc<dyn Fn() -> Step>) {
     let shared = Arc::new(Mutex::new(Shared::default()));
     {
         let mut s = state.borrow_mut();
-        s.run = Some(Run { job: job.clone(), shared: shared.clone(), shown: 0 });
+        s.run = Some(Run { job: job.clone(), shared: shared.clone(), shown: 0, panels: panels.clone() });
         s.last = Some((title.to_string(), make));
     }
     let page = app.global::<MathPage>();
@@ -228,11 +230,17 @@ pub fn switch_on(app: &AppWindow) {
 }
 
 /// Stops the animation, if one runs. Other pages call this before using the panels.
-/// Only stops the thread; the panels stay borrowed for whatever the caller does next.
-pub fn stop_for_other(app: &AppWindow) {
-    if let Some(run) = page_state().borrow_mut().run.take() {
-        run.job.stop();
-        app.global::<MathPage>().set_running(false);
+/// Only stops the thread; the panels stay borrowed for whatever the caller does next. Returns the
+/// panels the animation was started on (none if nothing ran).
+pub fn stop_for_other(app: &AppWindow) -> Vec<Panel> {
+    let run = page_state().borrow_mut().run.take();
+    match run {
+        Some(run) => {
+            run.job.stop();
+            app.global::<MathPage>().set_running(false);
+            run.panels
+        }
+        None => Vec::new(),
     }
 }
 
@@ -463,9 +471,10 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
     }));
     // Stop: end the animation and give the ticked panels back to the monitor if they were borrowed.
     page.on_stop(with_app(|app| {
-        stop_for_other(app);
+        let started_on = stop_for_other(app);
         let ctx = crate::app::ctx();
-        let panels = ctx.selected_panels();
+        // The panels ticked now and the ones it started on: one unticked since is given back too.
+        let panels = crate::panels::merge(ctx.selected_panels(), started_on);
         if panels.iter().any(|p| ctx.lender.is_borrowed(&p.device)) {
             ctx.clone_parts().give_back(panels, None);
             show(app, STOPPED);

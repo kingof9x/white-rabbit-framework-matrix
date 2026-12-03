@@ -119,6 +119,24 @@ fn remember(key: &str, loc: (f64, f64)) {
     }
 }
 
+/// `text` with every copy of the API key replaced by "***", so an error message that quotes the request
+/// (and with it the key) can go into the log safely.
+fn redact(text: &str, key: &str) -> String {
+    if key.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(key, "***")
+    }
+}
+
+/// The OpenWeather failures, each logged once (until it changes or works again) instead of on every
+/// retry. Kept by the weather thread across readings.
+#[derive(Default)]
+struct OpenWeatherLogs {
+    zip: OnceLog,
+    weather: OnceLog,
+}
+
 /// An HTTP client with its connection pool, kept for the life of one weather reader.
 struct Client {
     agent: ureq::Agent,
@@ -147,14 +165,17 @@ impl Client {
     }
 
     /// The coordinates of a zip code from OpenWeather's geocoding service.
+    /// Errors have the key taken out (see `redact`).
     fn zip_openweather(&self, zip: &(String, String), key: &str) -> Result<(f64, f64), String> {
-        let data = self.json(
-            &format!("{OPENWEATHER_HOST}/geo/1.0/zip"),
-            &[("zip", format!("{},{}", zip.0, zip.1)), ("appid", key.to_string())],
-        )?;
+        let data = self
+            .json(
+                &format!("{OPENWEATHER_HOST}/geo/1.0/zip"),
+                &[("zip", format!("{},{}", zip.0, zip.1)), ("appid", key.to_string())],
+            )
+            .map_err(|e| redact(&e, key))?;
         match (data.get("lat").and_then(Value::as_f64), data.get("lon").and_then(Value::as_f64)) {
             (Some(lat), Some(lon)) => Ok((lat, lon)),
-            _ => Err(format!("OpenWeather zip lookup failed: {}", data.get("message").unwrap_or(&data))),
+            _ => Err(redact(&format!("OpenWeather zip lookup failed: {}", data.get("message").unwrap_or(&data)), key)),
         }
     }
 
@@ -229,7 +250,12 @@ impl Client {
     /// Where to get the weather for, in this order: Windows Location (if chosen and it works), the
     /// typed-in coordinates, the zip code (OpenWeather if there is a key, else or then Open-Meteo),
     /// and last the internet address. Zip and internet-address results are remembered.
-    fn location(&self, s: &WeatherSettings, api_key: Option<&str>) -> Result<(f64, f64), String> {
+    fn location(
+        &self,
+        s: &WeatherSettings,
+        api_key: Option<&str>,
+        logs: &mut OpenWeatherLogs,
+    ) -> Result<(f64, f64), String> {
         if s.location_source == "windows" {
             // When Windows can't say (logged once by location.rs), the typed-in location or the
             // internet address is used instead
@@ -248,8 +274,9 @@ impl Client {
             let mut found = Err(String::new());
             if let Some(api_key) = api_key {
                 found = self.zip_openweather(zip, api_key);
-                if let Err(e) = &found {
-                    wr_core::warn!("OpenWeather zip lookup failed; trying Open-Meteo: {e}");
+                match &found {
+                    Err(e) => logs.zip.fail(format!("OpenWeather zip lookup failed; trying Open-Meteo: {e}")),
+                    Ok(_) => logs.zip.ok("OpenWeather zip lookup"),
                 }
             }
             if found.is_err() {
@@ -268,10 +295,11 @@ impl Client {
     }
 
     /// The weather for these settings: OpenWeather first when a key is set, then Open-Meteo.
-    /// Err joins the reasons both failed. A failing OpenWeather is logged on every call.
-    fn weather(&self, s: &WeatherSettings) -> Result<Weather, String> {
+    /// Err joins the reasons both failed. A failing OpenWeather is logged once (until the message
+    /// changes or it works again), with the key taken out.
+    fn weather(&self, s: &WeatherSettings, logs: &mut OpenWeatherLogs) -> Result<Weather, String> {
         let api_key = std::env::var("OPENWEATHER_API_KEY").ok().filter(|k| !k.trim().is_empty());
-        let loc = self.location(s, api_key.as_deref())?;
+        let loc = self.location(s, api_key.as_deref(), logs)?;
         // The forecast's date in UTC, matching Open-Meteo's `timezone=GMT` below.
         let date = (chrono::Utc::now().date_naive() + chrono::Days::new(s.forecast_day.max(0) as u64))
             .format("%Y-%m-%d")
@@ -292,11 +320,15 @@ impl Client {
                         ("units", s.units.clone()),
                     ],
                 )
-                .and_then(|d| parse_openweather(&d, &s.units, forecast));
+                .and_then(|d| parse_openweather(&d, &s.units, forecast))
+                .map_err(|e| redact(&e, key));
             match answer {
-                Ok(w) => return Ok(w),
+                Ok(w) => {
+                    logs.weather.ok("OpenWeather");
+                    return Ok(w);
+                }
                 Err(e) => {
-                    wr_core::warn!("OpenWeather weather lookup failed; trying Open-Meteo: {e}");
+                    logs.weather.fail(format!("OpenWeather weather lookup failed; trying Open-Meteo: {e}"));
                     errors.push(format!("OpenWeather: {e}"));
                 }
             }
@@ -335,8 +367,9 @@ impl Client {
 /// [`REFRESH_OK`] after a reading that worked and to [`REFRESH`] after one that failed.
 pub fn reader(settings: WeatherSettings, interval: crate::background::Interval) -> Box<dyn FnMut() -> Option<Weather>> {
     let mut log = OnceLog::default();
+    let mut openweather_logs = OpenWeatherLogs::default();
     Box::new(move || {
-        let (weather, wait) = match Client::new().weather(&settings) {
+        let (weather, wait) = match Client::new().weather(&settings, &mut openweather_logs) {
             Ok(w) => {
                 log.ok("Getting the weather");
                 (Some(w), REFRESH_OK)
@@ -349,4 +382,21 @@ pub fn reader(settings: WeatherSettings, interval: crate::background::Interval) 
         *interval.lock().unwrap_or_else(|e| e.into_inner()) = wait;
         weather
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The API key never reaches the log, wherever it appears in an error message.
+    #[test]
+    fn the_key_is_taken_out_of_error_messages() {
+        let e = "https://api.openweathermap.org/data/2.5/weather?lat=1&appid=abc123&units=metric: timed out";
+        assert_eq!(
+            redact(e, "abc123"),
+            "https://api.openweathermap.org/data/2.5/weather?lat=1&appid=***&units=metric: timed out"
+        );
+        assert_eq!(redact("no key here", "abc123"), "no key here");
+        assert_eq!(redact("abc", ""), "abc");
+    }
 }

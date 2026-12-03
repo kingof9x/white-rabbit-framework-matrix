@@ -154,7 +154,8 @@ impl KeyboardJob {
     /// The lock is held for the whole check, so a `command` from the control thread waits for it.
     pub fn check(&self, alive: fn(u32) -> bool) {
         let mut inner = self.lock();
-        if let Some(pid) = inner.holder {
+        // Pid 0 means the window didn't say which process it is; such a hold lasts until "hold": false.
+        if let Some(pid) = inner.holder.filter(|&p| p != 0) {
             if !alive(pid) {
                 info!("The window closed without giving the keyboard back; taking it back");
                 inner.holder = None;
@@ -235,8 +236,8 @@ impl KeyboardJob {
         let mut inner = self.lock();
         match message.get("hold").and_then(Value::as_bool) {
             Some(true) => {
-                // Without a pid, 0 is stored. Note `pid_alive(0)` is false on Windows, so the next
-                // `check` (within a second) takes the keyboard back from such a window.
+                // Without a pid, 0 is stored, and `check` doesn't ask whether it runs (it can't know),
+                // so the window keeps the keyboard until it sends "hold": false.
                 inner.holder = message.get("pid").and_then(Value::as_u64).map(|p| p as u32).or(Some(0));
                 // Stopped before replying, so the window finds the devices free
                 self.apply(&mut inner);
@@ -378,6 +379,18 @@ mod tests {
         job.check(|_| true);
         assert_eq!(job.lock().running, Want::Nothing);
         job.check(|_| false);
+        assert!(matches!(job.lock().running, Want::Drawn(..)));
+    }
+
+    /// A window that didn't send its process id keeps the keyboard until it gives it back, instead of
+    /// losing it at the next check.
+    #[test]
+    fn a_hold_without_a_pid_is_not_taken_back_early() {
+        let (job, _, _) = job("nopid", Some(&drawn()));
+        ask(&job, json!({"cmd": "keyboard", "hold": true}));
+        job.check(|_| false);
+        assert_eq!(job.lock().running, Want::Nothing);
+        ask(&job, json!({"cmd": "keyboard", "hold": false, "audio": false}));
         assert!(matches!(job.lock().running, Want::Drawn(..)));
     }
 

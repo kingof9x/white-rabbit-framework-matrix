@@ -43,8 +43,17 @@ impl RateMonitor {
     /// Adds a reading of both counters at `now` (seconds since 1970, like Python's time.time()).
     /// Returns the two rates as fractions 0.0-1.0 of the highest seen (1.0 = as fast as ever). Returns
     /// (0.0, 0.0) when no time has passed between the oldest and newest reading (for example two
-    /// readings in the same instant, or a clock that went backwards).
+    /// readings in the same instant, or a clock that went backwards). If either counter went down (a
+    /// network adapter was removed, so its bytes no longer count), the older readings are dropped and
+    /// counting starts again from this one, rather than showing a negative speed.
     pub fn add(&mut self, a: u64, b: u64, now: f64) -> (f64, f64) {
+        let went_down = self.a.last().is_some_and(|&last| (a as f64) < last)
+            || self.b.last().is_some_and(|&last| (b as f64) < last);
+        if went_down {
+            self.a.clear();
+            self.b.clear();
+            self.times.clear();
+        }
         self.a.push(a as f64);
         self.b.push(b as f64);
         self.times.push(now);
@@ -94,6 +103,20 @@ mod tests {
         // Then slower: the rate over the window drops below the highest
         let (a, b) = m.add(2410, 1205, 1025.0);
         assert!(a < 1.0 && a > 0.5 && b < 1.0, "{a} {b}");
+    }
+
+    /// A counter going down (an adapter removed) gives 0, never a negative speed, and counting carries on
+    /// from the lower number.
+    #[test]
+    fn a_counter_going_down_is_not_a_negative_speed() {
+        let mut m = RateMonitor::new();
+        for i in 1..10 {
+            m.add(1_000_000 + i * 100, i * 100, 1000.0 + i as f64);
+        }
+        assert_eq!(m.add(500, 1000, 1010.0), (0.0, 0.0));
+        let (a, b) = m.add(600, 1100, 1011.0);
+        assert!(a >= 0.0 && b >= 0.0, "{a} {b}");
+        assert!(a > 0.0 && b > 0.0, "{a} {b}");
     }
 
     /// After 30 readings only the newest 20 are kept.

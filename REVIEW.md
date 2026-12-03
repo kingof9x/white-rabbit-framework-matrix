@@ -98,38 +98,61 @@ comments from each file and checks the rest is identical to before, and the full
 
 ### Found while commenting (not changed)
 
-These were noticed while reading every line. None is known to have caused a problem; they are listed
-so they can be fixed one at a time with a test each.
+These were noticed while reading every line. None is known to have caused a problem. **All of them
+except the duplicate `KEYBOARD_SIZE` name (a tidy-up, handled separately) are now fixed**; each item
+says how, and which test covers it where one could be written on Linux.
 
 1. **Possible crash in the layout editor** (`wr-window/src/pages/monitor/editor.rs`): a confirm or
    info dialog is opened while the editor's state is borrowed (`on_revert`, and `save()` from Apply,
    Start monitor and Swap). If the 0.2 s preview timer fires while that dialog is open, it borrows the
    state again and panics, which ends the window.
+   *Fixed:* `save()` returns the message and callers show it only after letting go of the state; Revert
+   asks before borrowing; the preview timer skips a frame instead of panicking if the state is busy.
 2. **Firmware flashing with a drive already present** (`wr-window/src/pages/firmware.rs`): if any
    RPI-RP2 drive is already mounted, the file is copied to every such drive without restarting the
    chosen panel, so with two panels ticked the copy may land on the other one.
+   *Fixed:* a panel that is still running is always restarted into its bootloader, and only a drive
+   that appears after that is written to. Tests: `flash_skips_a_drive_left_by_another_panel` and others.
 3. **Stopping a game or Math picture** (`pages/games.rs`, `pages/math.rs`) gives back only the panels
    ticked now; one unticked after it started stays borrowed from the monitor until the window closes.
+   *Fixed:* Stop gives back the panels ticked now and the ones it started on (`panels::merge`, tested).
 4. **Keyboard paint mode read back** (`wr-keyboard/src/protocol.rs` `parse_paint_ctrl`): byte 0 is the
    mode (0 steady, 1 follow, 2 tint) but is read as a yes/no, so "tint" reads back as "follow".
+   *Fixed:* it returns the `PaintMode`; a short answer no longer panics (tested).
 5. **Tray window failure ends the monitor** (`wr-monitor/src/ui.rs`): if the hidden tray window can't
    be created, `app::run` treats that as Quit, rather than carrying on without a tray.
+   *Fixed:* the monitor carries on without a tray and quits when the window asks it to.
 6. **Keyboard hold without a process id** (`wr-monitor/src/keyboard.rs`): stored as pid 0, which is
    never "alive", so the monitor takes the keyboard back within about a second.
+   *Fixed:* a hold without a pid lasts until the window gives the keyboard back (tested).
 7. **Byte slicing that could panic on non-ASCII text** in two Framework Control XML readers
    (`wr-core/src/apps/temp_fan.rs` `framework_control_port`, `wr-window/src/external.rs`
    `read_fc_port`). The file is written by Framework Control and is ASCII in practice.
+   *Fixed:* the quote is skipped by its own length (tested with non-ASCII quotes).
 8. **No time limit on `framework_tool --pd-info`** (`wr-monitor/src/plugwin.rs`); `thermal.rs` kills
    the same tool after 10 s.
+   *Fixed:* killed after 10 s; its output is read on its own thread so a full pipe can't hold it up.
 9. **Repeated log lines**: the PresentMon permission warning (`fps.rs`) and a failing OpenWeather call
    (`weather.rs`) are logged on every 30 s retry. Whether an OpenWeather error message can contain the
    request URL (and with it the API key) has not been checked.
-10. Smaller ones: a counter going down (adapter removed) gives a negative rate in `apps/rates.rs`; the
-    layout editor lists serial ports on the UI thread on each redraw of the panel cards; a capture
-    `release` without a matching `acquire` stops a shared recording (`wr-music/src/capture.rs`); the
-    Rabbit run game checks hits on whole rows, so on a slow frame at top speed a rock can pass through;
-    the flasher reports Done without checking the drive went away; `now_playing`'s "skip" setting acts
-    like the default (Python skips the app); two constants named `KEYBOARD_SIZE` hold different sizes.
+   *Fixed:* both are logged once (until the message changes or it works again), and the API key is
+   replaced by `***` in any OpenWeather error before it is logged or shown (tested).
+10. Smaller ones, all *fixed*:
+    - a counter going down (adapter removed) gave a negative rate in `apps/rates.rs`: counting now
+      starts again from the lower number (tested);
+    - the layout editor listed serial ports on the UI thread on each redraw of the panel cards: the
+      list is now kept from the last `fill_ports` (when the page is shown, Revert, Swap);
+    - a capture `release` without a matching `acquire` could stop a shared recording
+      (`wr-music/src/capture.rs`): `acquire` now hands out a `Lease` that can't be copied and leaves
+      the recording exactly once when dropped;
+    - the Rabbit run game checked hits on whole rows only where things ended up, so on a slow frame at
+      top speed a rock could pass through: every row passed in the frame is checked (tested);
+    - the flasher reported Done without checking the drive went away: it now says so if the panel
+      didn't restart (tested);
+    - `now_playing`'s "skip" setting acted like the default: a whole-panel Now playing set to "skip"
+      now moves its panel on to the next page while nothing plays and back when something starts, as
+      in Python (`layout::Rotation`, tested; a lone page still shows the clock);
+    - two constants named `KEYBOARD_SIZE` hold different sizes (left for the tidy-up).
 
 Comments that were wrong were corrected in the same pass (for example the Math formula header said
 1/0 gives NaN; it gives infinity).

@@ -119,6 +119,9 @@ struct Editor {
     frames: [Option<Grid>; 2],
     /// Each panel's Port choices as (label, port, USB location), from `model::port_choices`.
     ports: [Vec<(String, Option<String>, Option<String>)>; 2],
+    /// The LED Matrix ports plugged in, from `connected_ports` when `fill_ports` last ran. Kept so the
+    /// panel cards can be redrawn without asking Windows for the port list each time.
+    connected: Vec<(String, Option<String>)>,
     /// What each field of the settings form does, by index.
     acts: Vec<Act>,
     /// The monitor's last status reply
@@ -255,9 +258,11 @@ fn port_index(e: &Editor, s: usize) -> usize {
             _ => None,
         })
     };
-    let ports = connected_ports();
-    let (_, current) =
-        model::port_choices(&ports, get(format!("{side}-port")).as_deref(), get(format!("{side}-location")).as_deref());
+    let (_, current) = model::port_choices(
+        &e.connected,
+        get(format!("{side}-port")).as_deref(),
+        get(format!("{side}-location")).as_deref(),
+    );
     current
 }
 
@@ -274,6 +279,7 @@ fn connected_ports() -> Vec<(String, Option<String>)> {
 /// Rebuilds both panels' Port choices from what is plugged in now and what the layout says.
 fn fill_ports(e: &mut Editor) {
     let ports = connected_ports();
+    e.connected = ports.clone();
     for (s, side) in SIDES.iter().enumerate() {
         let get = |k: String| e.layout.settings.get(&k).and_then(Value::as_str).map(String::from);
         let (choices, _) = model::port_choices(
@@ -901,23 +907,27 @@ fn run_action(app: &AppWindow, busy: &str, action: impl FnOnce() -> String + Sen
     crate::app::ctx().in_background(action, status);
 }
 
-/// Writes the layout file. On failure shows a dialog: the layout's problems if it doesn't pass
-/// `validate`, otherwise the file error. Returns true when saved.
-fn save(app: &AppWindow, e: &mut Editor) -> bool {
+/// Writes the layout file. On failure returns what to show: the layout's problems if it doesn't pass
+/// `validate`, otherwise the file error. The caller shows it with `save_failed` once it has let go of
+/// the editor state (a dialog keeps the timers running, and they borrow the state).
+fn save(app: &AppWindow, e: &mut Editor) -> Result<(), String> {
     if let Err(problems) = model::save(&e.layout, &e.save_path) {
-        let text = if model::validate(&e.layout).is_empty() {
+        return Err(if model::validate(&e.layout).is_empty() {
             format!("Could not write {}:\n{problems}", e.save_path.display())
         } else {
             problems
-        };
-        dialogs::info("Can't save the layout", &text);
-        return false;
+        });
     }
     // From now on Revert reads the file just written.
     e.load_path = Some(e.save_path.clone());
     e.dirty = false;
     app.global::<App>().set_layout_dirty(false);
-    true
+    Ok(())
+}
+
+/// Shows why the layout couldn't be saved. Call only with no borrow of the editor state held.
+fn save_failed(text: &str) {
+    dialogs::info("Can't save the layout", text);
 }
 
 /// Tells the monitor to read the layout file again. False when no monitor answered within 3 seconds.
@@ -972,6 +982,7 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
         renderer: Renderer::new(),
         frames: [None, None],
         ports: [Vec::new(), Vec::new()],
+        connected: Vec::new(),
         acts: Vec::new(),
         monitor: None,
         sensors: None,
@@ -1472,13 +1483,15 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
         let Some(app) = crate::app::ctx().ui.upgrade() else { return };
         let ed = editor();
         let mut e = ed.borrow_mut();
-        if !save(&app, &mut e) {
-            show_panels(&app, &mut e);
+        let saved = save(&app, &mut e);
+        show_panels(&app, &mut e);
+        let path = e.save_path.display().to_string();
+        // Let go of the state before any dialog: the preview timer keeps running while it is open.
+        drop(e);
+        if let Err(text) = saved {
+            save_failed(&text);
             return;
         }
-        show_panels(&app, &mut e);
-        // Saved (on failure `save` showed what went wrong in a dialog and we returned above).
-        let path = e.save_path.display().to_string();
         run_action(&app, "Saving...", move || {
             if reload_monitor() {
                 "Saved. The panels switch to the new layout in a moment.".into()
@@ -1493,10 +1506,15 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
         let ed = editor();
         let mut e = ed.borrow_mut();
         // Unsaved changes are saved first, so the monitor starts with what the user sees.
-        if e.dirty && !save(&app, &mut e) {
-            return;
+        if e.dirty {
+            if let Err(text) = save(&app, &mut e) {
+                drop(e);
+                save_failed(&text);
+                return;
+            }
         }
         show_panels(&app, &mut e);
+        drop(e);
         // The monitor takes a moment to start and open the panels, hence the check 3 seconds later.
         match start_monitor() {
             Ok(()) => {
@@ -1530,10 +1548,12 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
     page.on_revert(|| {
         let Some(app) = crate::app::ctx().ui.upgrade() else { return };
         let ed = editor();
-        let mut e = ed.borrow_mut();
-        if e.dirty && !dialogs::confirm("Revert", "Discard your changes and reload the saved layout?") {
+        // Asked before borrowing the state: the preview timer keeps running while the question is open.
+        let dirty = ed.borrow().dirty;
+        if dirty && !dialogs::confirm("Revert", "Discard your changes and reload the saved layout?") {
             return;
         }
+        let mut e = ed.borrow_mut();
         // The warnings were shown when the file was first read; not again.
         let (layout, _) = read_layout(e.load_path.as_ref());
         e.layout = layout;
@@ -1572,10 +1592,13 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
         e.layout.settings.extend(swapped);
         fill_ports(&mut e);
         changed(&app, &mut e, false);
-        if !save(&app, &mut e) {
+        if let Err(text) = save(&app, &mut e) {
+            drop(e);
+            save_failed(&text);
             return;
         }
         show_panels(&app, &mut e);
+        drop(e);
         run_action(&app, "Swapping...", || {
             if reload_monitor() {
                 // The monitor reopens the panels with the new pins, then shows each panel's name.
@@ -1597,7 +1620,9 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
                 return;
             }
             let ed = editor();
-            let mut e = ed.borrow_mut();
+            // Skipped if something else has the state borrowed (it never should while the event loop
+            // runs, but a skipped frame is better than ending the window).
+            let Ok(mut e) = ed.try_borrow_mut() else { return };
             // Draw each panel's selected page with the editor's own copy of the monitor's drawing code.
             for s in 0..2 {
                 let page = e.layout.pages[s].get(e.selected_page[s]).cloned();

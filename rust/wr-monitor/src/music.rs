@@ -220,5 +220,5 @@ fn draw(
         }
         std::thread::sleep(FRAME_EVERY.saturating_sub(started.elapsed()));
     }
-    capture::release(&sound);
+    capture::release(sound);
 }
