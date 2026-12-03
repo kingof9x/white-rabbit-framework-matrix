@@ -178,6 +178,9 @@ pub fn pins_of(layout: &Layout) -> Pins {
     }
 }
 
+/// Seconds of asking what is playing before the answer is trusted (the first one takes about a second).
+const NOW_PLAYING_SETTLE: f64 = 2.0;
+
 /// The main loop's state. Owned by the `main-loop` thread; only `shared` is visible to other threads.
 pub struct Monitor {
     /// The flags and values other threads set.
@@ -204,6 +207,12 @@ pub struct Monitor {
     latch: bool,
     /// Send every panel its scrolling on the next frame (see Shared::redraw).
     redraw: bool,
+    /// When the loop started asking what is playing for a Now playing page set to "skip"; None while
+    /// no page needs it. Its answer counts only after `NOW_PLAYING_SETTLE` seconds, so the page isn't
+    /// skipped before Windows has answered for the first time.
+    now_playing_since: Option<f64>,
+    /// Something was playing at the last check (to notice when playing starts).
+    was_playing: bool,
     /// The audio visualizer threads.
     music: Music,
     /// The names of the apps each panel shows, to slide only when they change.
@@ -272,6 +281,32 @@ fn play_tv(queues: &[Arc<FrameQueue>; 2], frames: [Vec<Grid>; 2]) {
 }
 
 impl Monitor {
+    /// Keeps the rotation told whether anything is playing, for Now playing pages set to "skip"
+    /// (Python's NowPlayingTracker): asks Windows (through the readings, about once a second) only
+    /// while such a page exists. When playing starts, those panels go back to the Now playing page;
+    /// returns which panels that changed.
+    fn follow_now_playing(&mut self, now: f64) -> wr_core::layout::Changed {
+        if !self.rotation.has_skipping_now_playing() {
+            self.now_playing_since = None;
+            self.was_playing = false;
+            self.rotation.nothing_playing = false;
+            return Default::default();
+        }
+        let playing = self.readings.now_playing().media.playing;
+        let since = *self.now_playing_since.get_or_insert(now);
+        if now - since < NOW_PLAYING_SETTLE {
+            return Default::default();
+        }
+        self.rotation.nothing_playing = !playing;
+        let started = playing && !self.was_playing;
+        self.was_playing = playing;
+        if started {
+            self.rotation.back_to_now_playing(now)
+        } else {
+            Default::default()
+        }
+    }
+
     /// Loads the layout, pins the ports from it and points the picture app at the drawings folder.
     /// Nothing is drawn until `run`/`step`.
     pub fn new(
@@ -298,6 +333,8 @@ impl Monitor {
             asleep: false,
             latch: false,
             redraw: false,
+            now_playing_since: None,
+            was_playing: false,
             music: Music::default(),
             shown: [None, None],
             music_settings: None,
@@ -429,7 +466,11 @@ impl Monitor {
         self.rotation.frozen = self.shared.frozen.load(Ordering::SeqCst);
         let next = self.shared.next_app.load(Ordering::SeqCst);
         // `changed` says per side whether the apps moved on this pass (time up, or "next app").
-        let changed = self.rotation.step(now, next);
+        let mut changed = self.rotation.step(now, next);
+        // Now playing pages set to "skip": move on while nothing plays, come back when it starts.
+        let back = self.follow_now_playing(now);
+        changed.left |= back.left;
+        changed.right |= back.right;
         // "Next app" is used up once the rotation has moved; while frozen it waits.
         if next && !self.rotation.frozen {
             self.shared.next_app.store(false, Ordering::SeqCst);

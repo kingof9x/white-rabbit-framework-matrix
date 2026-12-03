@@ -22,7 +22,7 @@
 //! `monitor::Shared` (paused, frozen, next app, power sleep, quit ...), which the main loop reads.
 
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use windows_sys::core::GUID;
@@ -481,6 +481,11 @@ fn recheck_soon(hwnd: HWND) {
 /// Stored as a number because a window handle (a raw pointer) can't sit in an atomic directly.
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 
+/// Set when the hidden window couldn't be made, so the monitor runs without a tray.
+static NO_WINDOW: AtomicBool = AtomicBool::new(false);
+/// Set by a Quit request (from the White Rabbit window) while running without a tray; `run` returns.
+static QUIT_WITHOUT_WINDOW: AtomicBool = AtomicBool::new(false);
+
 /// Asks the tray window to do something only it can, from another thread (the control channel).
 ///
 /// Never blocks the caller: a short-lived thread posts the message. `PostMessageW` is one of the few
@@ -500,6 +505,11 @@ pub fn request(what: UiRequest) {
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
         let hwnd = WINDOW.load(Ordering::SeqCst);
+        if hwnd == 0 && what == UiRequest::Quit && NO_WINDOW.load(Ordering::SeqCst) {
+            // No tray window: `run` is waiting for this instead of a window message.
+            QUIT_WITHOUT_WINDOW.store(true, Ordering::SeqCst);
+            return;
+        }
         if hwnd == 0 {
             warn!("The tray isn't up yet; {what:?} from the window is lost");
             return;
@@ -723,7 +733,8 @@ fn same_guid(a: &GUID, b: &GUID) -> bool {
 /// Shows the tray icon and runs the window's messages until Quit.
 ///
 /// Called by `app::run` on the main thread; returns when the window is destroyed. If the window can't
-/// be created it logs a warning and returns at once, which `app::run` treats like Quit.
+/// be created it logs a warning and carries on without a tray (the panels keep running): it then
+/// returns only when the White Rabbit window asks the monitor to quit.
 pub fn run(shared: Arc<Shared>) {
     let taskbar_created = {
         let name = wide("TaskbarCreated");
@@ -759,7 +770,11 @@ pub fn run(shared: Arc<Shared>) {
             null(),
         );
         if hwnd.is_null() {
-            warn!("Couldn't make the hidden window; no tray icon, shortcuts or lid events");
+            warn!("Couldn't make the hidden window; carrying on without a tray icon, shortcuts or lid events");
+            NO_WINDOW.store(true, Ordering::SeqCst);
+            while !QUIT_WITHOUT_WINDOW.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
             return;
         }
         update_tray(hwnd, NIM_ADD);

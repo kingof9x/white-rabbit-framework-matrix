@@ -277,6 +277,8 @@ struct Capture {
     picker: GamePicker,
     /// The once-a-second values for the histogram.
     history: History,
+    /// The "Windows refused PresentMon" warning has been logged; it is not logged again on each retry.
+    denied_logged: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Capture {
@@ -290,6 +292,7 @@ impl Capture {
             next_start: None,
             picker: GamePicker::default(),
             history: History::default(),
+            denied_logged: Default::default(),
         }
     }
 
@@ -306,19 +309,21 @@ impl Capture {
         *self.stats.lock().unwrap() = FrameStats::default();
         let stats = self.stats.clone();
         let status = self.status.clone();
+        let denied_logged = self.denied_logged.clone();
         // Runs on the stdout thread for every line PresentMon prints.
         let line = Box::new(move |l: &str| stats.lock().unwrap().add_line(l, Instant::now()));
         // Runs on the stderr thread once PresentMon has exited.
         let ended = Box::new(move |denied: bool| {
             if denied {
-                let mut status = status.lock().unwrap();
-                if *status != Status::NoPermission {
+                // Logged once per run: the status is reset to Ok before every retry (every `RETRY`),
+                // so it can't tell a repeat on its own.
+                if !denied_logged.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     wr_core::warn!(
                         "FPS app: Windows refused PresentMon access to frame timing. Add your account to the \
                          'Performance Log Users' group, then sign out and back in."
                     );
                 }
-                *status = Status::NoPermission;
+                *status.lock().unwrap() = Status::NoPermission;
             }
         });
         let before = std::mem::replace(&mut *self.status.lock().unwrap(), Status::Ok);

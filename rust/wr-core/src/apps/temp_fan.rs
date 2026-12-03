@@ -142,7 +142,9 @@ pub fn framework_control_port(xml: &str) -> Option<u16> {
             // The character right after `name=` is the quote; the value runs to the next same quote.
             let at = tag.find(&format!("{name}="))? + name.len() + 1;
             let quote = tag[at..].chars().next()?;
-            let rest = &tag[at + 1..];
+            // Skip the quote by its own length, so an odd non-ASCII character there can't split a
+            // character in two (which would panic).
+            let rest = &tag[at + quote.len_utf8()..];
             Some(rest[..rest.find(quote)?].to_string())
         };
         if attr("name").as_deref() == Some("FRAMEWORK_CONTROL_PORT") {
@@ -436,6 +438,9 @@ mod tests {
         let xml =
             r#"<service><env name="OTHER" value="1"/><env name="FRAMEWORK_CONTROL_PORT" value="8090"/></service>"#;
         assert_eq!(framework_control_port(xml), Some(8090));
+        // Non-ASCII text where a quote should be doesn't panic.
+        assert_eq!(framework_control_port("<env name=éFRAMEWORK_CONTROL_PORTé value=é80é/>"), Some(80));
+        assert_eq!(framework_control_port("<env name=\u{2019}x value=\u{2019}"), None);
     }
 
     /// At most two temperatures per piece of hardware with the main sensor first, CPU before GPU before

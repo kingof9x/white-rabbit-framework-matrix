@@ -229,53 +229,104 @@ pub fn get_drives() -> Vec<String> {
     drives
 }
 
-/// Polls the drives every half second until there are some (`want_drives` true) or none (false), or
-/// `wait` runs out. Returns the drives found at the end either way. Runs on a worker thread.
-fn wait_for(want_drives: bool, wait: Duration) -> Vec<String> {
+/// Polls `list` every half second until `done` says the drives found are what we wait for, or `wait`
+/// runs out. Returns the drives found at the end either way. Runs on a worker thread.
+fn wait_for(list: &dyn Fn() -> Vec<String>, done: impl Fn(&[String]) -> bool, wait: Duration) -> Vec<String> {
     let end = Instant::now() + wait;
     loop {
-        let drives = get_drives();
-        if drives.is_empty() != want_drives || Instant::now() >= end {
+        let drives = list();
+        if done(&drives) || Instant::now() >= end {
             return drives;
         }
         std::thread::sleep(Duration::from_millis(500));
     }
 }
 
-/// Puts the panel into bootloader mode and copies the firmware onto its drive.
-/// Runs on a worker thread (through `Ctx::act`). `status` reports progress to the page. If an RPI-RP2
-/// drive is already there (the user pressed Enter bootloader first) the panel isn't asked again. The
-/// firmware is copied to every RPI-RP2 drive present, so the result counts drives, not panels. Errors
-/// come back as text for the status line.
+/// The parts of the computer `flash_steps` uses, so tests can stand in for them.
+struct FlashIo<'a> {
+    /// Lists the RPI-RP2 drives (`get_drives`).
+    drives: &'a dyn Fn() -> Vec<String>,
+    /// True while the panel's serial port is there, i.e. it is running its normal firmware.
+    panel_running: &'a dyn Fn() -> bool,
+    /// Asks the panel to restart into its bootloader (and lets go of its port).
+    enter_bootloader: &'a dyn Fn(),
+    /// Writes the firmware file onto a drive.
+    write: &'a dyn Fn(&str, &[u8]) -> std::io::Result<()>,
+    /// Shows progress.
+    status: &'a dyn Fn(String),
+    /// How long to wait for the drive to appear, and for it to go away after copying.
+    bootloader_wait: Duration,
+    restart_wait: Duration,
+}
+
+/// The flashing steps for one panel; returns how many drives were flashed.
+///
+/// If the panel is running (its port is there), it is asked to restart into its bootloader and only a
+/// drive that appears after that is used, so a drive left over from another panel (or the keyboard) is
+/// never written to. If the panel's port has gone, the user put it into bootloader mode already
+/// (Enter bootloader), so the drives already there are used. After copying, it waits for those drives to
+/// go away (the panel restarting with the new firmware) and fails if they don't.
+fn flash_steps(io: &FlashIo, called: &str, firmware: &[u8]) -> Result<usize, String> {
+    let before = (io.drives)();
+    let targets = if (io.panel_running)() {
+        (io.status)(format!("Putting the {called} into bootloader mode..."));
+        (io.enter_bootloader)();
+        let fresh = |now: &[String]| now.iter().filter(|d| !before.contains(d)).cloned().collect::<Vec<_>>();
+        let now = wait_for(io.drives, |now| !fresh(now).is_empty(), io.bootloader_wait);
+        fresh(&now)
+    } else if before.is_empty() {
+        // Not running and no drive yet: it may be on its way into the bootloader.
+        wait_for(io.drives, |now| !now.is_empty(), io.bootloader_wait)
+    } else {
+        before.clone()
+    };
+    if targets.is_empty() {
+        return Err(format!("No RPI-RP2 drive appeared for the {called}. Try Enter bootloader, then flash again."));
+    }
+    for drive in &targets {
+        (io.status)(format!("Copying the firmware to {drive}..."));
+        wr_core::info!("Flashing the {called} onto {drive}");
+        // The file name doesn't matter to the bootloader; any .uf2 written to the drive is flashed.
+        (io.write)(drive, firmware).map_err(|e| format!("Couldn't copy to {drive}: {e}"))?;
+    }
+    // The bootloader takes the file, the drive goes away and the panel restarts. Waiting for that also
+    // means flashing the next panel won't find this one's drive still there.
+    (io.status)(format!("Waiting for the {called} to restart..."));
+    let left = wait_for(io.drives, |now| !targets.iter().any(|d| now.contains(d)), io.restart_wait);
+    if let Some(stuck) = targets.iter().find(|d| left.contains(d)) {
+        return Err(format!(
+            "The firmware was copied to {stuck}, but the drive is still there, so the {called} hasn't restarted. \
+             Unplug it and plug it back in; if it still shows up as a drive, flash again."
+        ));
+    }
+    Ok(targets.len())
+}
+
+/// Puts the panel into bootloader mode and copies the firmware onto its drive, then waits for it to
+/// restart (see `flash_steps`). Runs on a worker thread (through `Ctx::act`). `status` reports progress
+/// to the page. Errors come back as text for the status line.
 pub fn flash(sender: &Sender, panel: &Panel, path: &Path, status: &dyn Fn(String)) -> Result<String, String> {
     let firmware = std::fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
-    let mut drives = get_drives();
-    if drives.is_empty() {
-        status(format!("Putting the {} into bootloader mode...", panel.called()));
-        // The panel disappears straight away, so it may not answer
-        let _ = sender.write(&panel.device, &[cmd::bootloader()]);
-        // Without a monitor the window has the port open itself; close it now that the panel has
-        // gone, so the port is free when the panel comes back with the new firmware.
-        sender.close_direct();
-        drives = wait_for(true, BOOTLOADER_WAIT);
-    }
-    if drives.is_empty() {
-        return Err("No RPI-RP2 drive appeared. Try Enter bootloader, then flash again.".into());
-    }
-    for drive in &drives {
-        status(format!("Copying the firmware to {drive}..."));
-        wr_core::info!("Flashing {} onto {drive}", path.display());
-        // The file name doesn't matter to the bootloader; any .uf2 written to the drive is flashed.
-        std::fs::write(format!("{drive}/NEW.UF2"), &firmware).map_err(|e| format!("Couldn't copy to {drive}: {e}"))?;
-    }
-    // Let the panel restart before anything else happens, so flashing the next panel doesn't find this
-    // one's drive still there and copy onto it again
-    status(format!("Waiting for the {} to restart...", panel.called()));
-    wait_for(false, RESTART_WAIT);
+    wr_core::info!("Flashing {} onto the {}", path.display(), panel.called());
+    let io = FlashIo {
+        drives: &get_drives,
+        panel_running: &|| crate::panels::list_ports().iter().any(|p| p.device == panel.device),
+        enter_bootloader: &|| {
+            // The panel disappears straight away, so it may not answer
+            let _ = sender.write(&panel.device, &[cmd::bootloader()]);
+            // Without a monitor the window has the port open itself; close it now that the panel has
+            // gone, so the port is free when the panel comes back with the new firmware.
+            sender.close_direct();
+        },
+        write: &|drive, data| std::fs::write(format!("{drive}/NEW.UF2"), data),
+        status,
+        bootloader_wait: BOOTLOADER_WAIT,
+        restart_wait: RESTART_WAIT,
+    };
+    let n = flash_steps(&io, &panel.called(), &firmware)?;
     Ok(format!(
-        "Flashed {} panel{}. It restarts with the new firmware in a few seconds.",
-        drives.len(),
-        if drives.len() > 1 { "s" } else { "" }
+        "Flashed {n} panel{}. It restarts with the new firmware in a few seconds.",
+        if n > 1 { "s" } else { "" }
     ))
 }
 
@@ -541,5 +592,83 @@ mod tests {
         assert!(!needs_update(&framework, 15));
         assert_eq!(tag_build("build-14"), Some(14));
         assert_eq!(tag_build("v1.2"), None);
+    }
+
+    /// A pretend computer for `flash_steps`: the drives there now, whether the panel is running, and
+    /// what happens when it is asked into the bootloader and when a file is copied.
+    struct Fake {
+        drives: std::cell::RefCell<Vec<String>>,
+        running: std::cell::Cell<bool>,
+        /// The drive the panel shows up as when asked into the bootloader.
+        becomes: Option<&'static str>,
+        /// Copying onto a drive makes it go away (the panel restarts).
+        restarts: bool,
+        written: std::cell::RefCell<Vec<String>>,
+    }
+
+    fn run(f: &Fake) -> Result<usize, String> {
+        let io = FlashIo {
+            drives: &|| f.drives.borrow().clone(),
+            panel_running: &|| f.running.get(),
+            enter_bootloader: &|| {
+                f.running.set(false);
+                if let Some(d) = f.becomes {
+                    f.drives.borrow_mut().push(d.into());
+                }
+            },
+            write: &|d, _| {
+                f.written.borrow_mut().push(d.into());
+                if f.restarts {
+                    f.drives.borrow_mut().retain(|x| x != d);
+                }
+                Ok(())
+            },
+            status: &|_| {},
+            bootloader_wait: Duration::from_millis(50),
+            restart_wait: Duration::from_millis(50),
+        };
+        flash_steps(&io, "left panel", b"fw")
+    }
+
+    fn fake(drives: &[&str], running: bool, becomes: Option<&'static str>, restarts: bool) -> Fake {
+        Fake {
+            drives: std::cell::RefCell::new(drives.iter().map(|d| d.to_string()).collect()),
+            running: std::cell::Cell::new(running),
+            becomes,
+            restarts,
+            written: Default::default(),
+        }
+    }
+
+    /// A drive already there from another panel is left alone: the chosen panel is restarted and only
+    /// its own new drive is written.
+    #[test]
+    fn flash_skips_a_drive_left_by_another_panel() {
+        let f = fake(&["E:"], true, Some("F:"), true);
+        assert_eq!(run(&f), Ok(1));
+        assert_eq!(*f.written.borrow(), vec!["F:".to_string()]);
+    }
+
+    /// A panel already in bootloader mode (Enter bootloader first) is flashed through the drive there.
+    #[test]
+    fn flash_uses_the_drive_when_the_panel_is_already_in_bootloader() {
+        let f = fake(&["E:"], false, None, true);
+        assert_eq!(run(&f), Ok(1));
+        assert_eq!(*f.written.borrow(), vec!["E:".to_string()]);
+    }
+
+    /// No drive appears: nothing is written and it says so.
+    #[test]
+    fn flash_fails_when_no_drive_appears() {
+        let f = fake(&["E:"], true, None, true);
+        assert!(run(&f).unwrap_err().contains("No RPI-RP2 drive"));
+        assert!(f.written.borrow().is_empty());
+    }
+
+    /// The copy worked but the drive never went away: it is not reported as done.
+    #[test]
+    fn flash_fails_when_the_panel_does_not_restart() {
+        let f = fake(&[], true, Some("F:"), false);
+        assert!(run(&f).unwrap_err().contains("hasn't restarted"));
     }
 }

@@ -10,9 +10,8 @@
 //! music visualizer) already records the same input, this joins it rather than opening the sound
 //! device twice, and leaves it again on drop.
 
-use std::sync::Arc;
 use wr_music::analyzer::{Analyzer, MAX_LEVEL};
-use wr_music::capture::{self, Capture, InputMode};
+use wr_music::capture::{self, InputMode, Lease};
 
 /// Bands measured (bass first).
 /// (The same number as [`crate::audio::BANDS`], so no resampling is needed.)
@@ -22,7 +21,7 @@ pub const BANDS: usize = 16;
 /// samples into band levels, and the time since it started (for the demo music).
 pub struct Listener {
     /// The shared recording; None in demo mode.
-    capture: Option<Arc<Capture>>,
+    capture: Option<Lease>,
     /// FFT and smoothing from `wr-music`, set up for 16 bands and this input.
     analyzer: Analyzer,
     /// Seconds since start, the sum of every `dt` (drives the demo music).
@@ -70,15 +69,6 @@ impl Listener {
                 self.analyzer.levels(&samples, dt as f64).into_iter().map(|v| (v / MAX_LEVEL) as f32).collect()
             }
             None => demo_bands(self.t),
-        }
-    }
-}
-
-/// Leaves the shared recording; the last one to leave stops it.
-impl Drop for Listener {
-    fn drop(&mut self) {
-        if let Some(c) = &self.capture {
-            capture::release(c);
         }
     }
 }

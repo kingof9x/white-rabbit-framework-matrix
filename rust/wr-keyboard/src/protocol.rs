@@ -728,10 +728,16 @@ pub fn paint_ctrl_request() -> Report {
     get(ValueId::PaintCtrl, &[])
 }
 
-/// (follow the effect, number of painted LEDs)
-/// Note: byte 0 is the mode number; any non-zero mode (follow or tint) reads as "follow" here.
-pub fn parse_paint_ctrl(payload: &[u8]) -> (bool, u8) {
-    (payload[0] != 0, payload[1])
+/// (paint mode, number of painted LEDs). Byte 0 is the mode number the firmware keeps: 0 steady,
+/// 1 follow, 2 tint; a number this app doesn't know reads as the default (follow). A short answer reads
+/// as follow with no painted LEDs rather than panicking.
+pub fn parse_paint_ctrl(payload: &[u8]) -> (PaintMode, u8) {
+    let mode = match payload.first() {
+        Some(0) => PaintMode::Steady,
+        Some(2) => PaintMode::Tint,
+        _ => PaintMode::Follow,
+    };
+    (mode, payload.get(1).copied().unwrap_or(0))
 }
 
 // ---------------------------------------------------------------------------
@@ -915,7 +921,10 @@ mod tests {
         pl[..8].copy_from_slice(&[9, 2, 5, 6, 1, 0, 0, 0]);
         assert_eq!(parse_paint(&pl), vec![Some((5, 6)), None]);
         assert_eq!(&paint_ctrl(PaintOp::Save)[..4], &[0x07, 0, 0x0C, 1]);
-        assert_eq!(parse_paint_ctrl(&[1, 12]), (true, 12));
+        assert_eq!(parse_paint_ctrl(&[1, 12]), (PaintMode::Follow, 12));
+        assert_eq!(parse_paint_ctrl(&[0, 3]), (PaintMode::Steady, 3));
+        assert_eq!(parse_paint_ctrl(&[2, 7]), (PaintMode::Tint, 7));
+        assert_eq!(parse_paint_ctrl(&[]), (PaintMode::Follow, 0));
         assert_eq!(paint_requests(97).len(), 11);
     }
 

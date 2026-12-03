@@ -751,9 +751,10 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
     // Stop: end the game and any clock, countdown or equalizer on the ticked panels, and give those
     // panels back to the monitor if the window had borrowed them.
     page.on_stop(with_app(Box::new(|app| {
-        stop_game(app);
+        let played_on = stop_game(app);
         let ctx = crate::app::ctx();
-        let panels = ctx.selected_panels();
+        // The panels ticked now and the ones the game played on: one unticked since is given back too.
+        let panels = crate::panels::merge(ctx.selected_panels(), played_on);
         let ports: Vec<String> = panels.iter().map(|p| p.device.clone()).collect();
         jobs::stop_panel_jobs(&ports);
         if panels.iter().any(|p| ctx.lender.is_borrowed(&p.device)) {
