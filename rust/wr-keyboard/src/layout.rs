@@ -13,12 +13,12 @@
 
 use crate::protocol::{DeviceKind, LedPoint};
 
-/// Keyboard width/height in key units (Framework 16 ANSI: 18.25u wide,
-/// 5 full rows + the half-height function row).
+/// Keyboard width/height in key units as the lighting effects see it: the keys' rows only
+/// (Framework 16 ANSI: 18.25u wide, 5 full rows + the half-height function row).
 ///
-/// This ignores the gaps between rows (unlike `keys::KEYBOARD_SIZE`, 6.75 high), which only
-/// stretches effects a little vertically.
-pub const KEYBOARD_SIZE: (f32, f32) = (18.25, 5.5);
+/// This ignores the gaps between rows (unlike `keys::KEYBOARD_OUTLINE`, 6.75 high, which the
+/// window's keyboard picture uses), which only stretches effects a little vertically.
+pub const KEYBOARD_ROWS: (f32, f32) = (18.25, 5.5);
 /// Macropad: 4 columns, same module height as the keyboard.
 pub const MACROPAD_SIZE: (f32, f32) = (4.0, 5.5);
 /// Space between the two modules (touchpad spacer / bezel).
@@ -85,21 +85,21 @@ impl CombinedLayout {
         // With both present, the one on the left starts at 0 and the other after it plus the gap.
         // With only one, it starts at 0.
         let (kb_x, pad_x) = match (has_kb && has_pad, side) {
-            (true, MacropadSide::Right) => (0.0, KEYBOARD_SIZE.0 + GAP),
+            (true, MacropadSide::Right) => (0.0, KEYBOARD_ROWS.0 + GAP),
             (true, MacropadSide::Left) => (MACROPAD_SIZE.0 + GAP, 0.0),
             (false, _) => (0.0, 0.0),
         };
         let width = match (has_kb, has_pad) {
-            (true, true) => KEYBOARD_SIZE.0 + GAP + MACROPAD_SIZE.0,
-            (true, false) => KEYBOARD_SIZE.0,
+            (true, true) => KEYBOARD_ROWS.0 + GAP + MACROPAD_SIZE.0,
+            (true, false) => KEYBOARD_ROWS.0,
             (false, true) => MACROPAD_SIZE.0,
             (false, false) => 0.0,
         };
         Self {
-            keyboard: keyboard.iter().map(|p| scale(p, KEYBOARD_SIZE, kb_x, MACROPAD_BOTTOM_Y)).collect(),
+            keyboard: keyboard.iter().map(|p| scale(p, KEYBOARD_ROWS, kb_x, MACROPAD_BOTTOM_Y)).collect(),
             macropad: macropad.iter().map(|p| scale(p, MACROPAD_SIZE, pad_x, QMK_MAX_Y)).collect(),
             width,
-            height: KEYBOARD_SIZE.1,
+            height: KEYBOARD_ROWS.1,
         }
     }
 

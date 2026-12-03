@@ -348,11 +348,6 @@ impl Lender {
         self.inner.lock().unwrap().borrowed.contains_key(device)
     }
 
-    /// True while this window has any panel borrowed.
-    pub fn any_borrowed(&self) -> bool {
-        !self.inner.lock().unwrap().borrowed.is_empty()
-    }
-
     /// Stops the monitor drawing on these panels (call from a worker thread).
     ///
     /// Every panel's generation goes up by one, already-borrowed ones too (so their pending timed

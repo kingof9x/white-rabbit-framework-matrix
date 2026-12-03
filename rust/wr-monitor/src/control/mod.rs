@@ -20,7 +20,6 @@ pub mod wire;
 pub mod pipe;
 
 use std::io;
-use std::path::PathBuf;
 
 use serde_json::{json, Map, Value};
 
@@ -38,38 +37,9 @@ pub trait Handler: Send + Sync {
     fn handle(&self, message: &Map<String, Value>) -> Result<Map<String, Value>, String>;
 }
 
-/// Python's `_user_tag`: the user name with only letters, digits, - and _.
-///
-/// Used in the pipe/socket name so two Windows users on one PC each get their own channel.
-fn user_tag() -> String {
-    // getpass.getuser() looks at these in this order
-    let name = ["LOGNAME", "USER", "LNAME", "USERNAME"]
-        .iter()
-        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "user".into());
-    // Drop anything that could break a pipe or file name (spaces, slashes, dots ...).
-    let tag: String = name.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
-    if tag.is_empty() {
-        "user".into()
-    } else {
-        tag
-    }
-}
-
-/// Where the monitor listens, the same name as the Python monitor's.
-///
-/// Windows: `\\.\pipe\WhiteRabbit-<user>`; Linux: `WhiteRabbit-<user>.sock` in XDG_RUNTIME_DIR
-/// (or the temp folder).
+/// Where the monitor listens (see `wire::address`, which the window shares).
 pub fn address() -> String {
-    if cfg!(windows) {
-        format!(r"\\.\pipe\{}-{}", crate::paths::APP_NAME, user_tag())
-    } else {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        dir.join(format!("{}-{}.sock", crate::paths::APP_NAME, user_tag())).display().to_string()
-    }
+    wire::address(crate::paths::APP_NAME)
 }
 
 /// A new random key in control.key, which the window reads to connect.

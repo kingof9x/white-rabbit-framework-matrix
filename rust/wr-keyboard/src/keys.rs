@@ -50,8 +50,9 @@ fn k(top: &str, main: &str, x: f32, y: f32, w: f32, h: f32) -> KeyDef {
     KeyDef { top: top.into(), main: main.into(), x, y, w, h }
 }
 
-/// Keyboard outline in key units, gaps between rows included (width, height).
-pub const KEYBOARD_SIZE: (f32, f32) = (18.25, 6.75);
+/// Keyboard outline in key units, gaps between rows included (width, height), for the window's
+/// keyboard picture. The lighting effects use the smaller `layout::KEYBOARD_ROWS` (rows only).
+pub const KEYBOARD_OUTLINE: (f32, f32) = (18.25, 6.75);
 /// Side module grid size in module units.
 pub const MODULE_GRID: (f32, f32) = (4.75, 8.25);
 
@@ -428,8 +429,8 @@ mod tests {
         let keys = keyboard_keys();
         assert_eq!(keys.len(), 78);
         for k in &keys {
-            assert!(k.x >= 0.0 && k.x + k.w <= KEYBOARD_SIZE.0 + 1e-3, "{}", k.main);
-            assert!(k.y >= 0.0 && k.y + k.h <= KEYBOARD_SIZE.1 + 1e-3, "{}", k.main);
+            assert!(k.x >= 0.0 && k.x + k.w <= KEYBOARD_OUTLINE.0 + 1e-3, "{}", k.main);
+            assert!(k.y >= 0.0 && k.y + k.h <= KEYBOARD_OUTLINE.1 + 1e-3, "{}", k.main);
         }
         assert!(keys.iter().any(|k| k.main == "Super"));
         assert!(!keys.iter().any(|k| k.main == "Win"));
@@ -452,7 +453,7 @@ mod tests {
     #[test]
     fn every_keyboard_key_gets_an_led() {
         let keys = keyboard_keys();
-        let map = map_leds_to_keys(&firmware_leds(&KEYBOARD_LEDS), &keys, KEYBOARD_SIZE);
+        let map = map_leds_to_keys(&firmware_leds(&KEYBOARD_LEDS), &keys, KEYBOARD_OUTLINE);
         assert_eq!(map.len(), 97);
         for (i, key) in keys.iter().enumerate() {
             assert!(map.contains(&i), "key {} has no LED", key.main);

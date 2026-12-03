@@ -80,7 +80,9 @@ to find them again.
    doesn't answer), so two window threads asking at once wait for each other.
 6. **The window duplicates small pieces of the monitor**: `link.rs` has its own copy of the pipe
    address logic and includes the monitor's `control/wire.rs` with `#[path]`. A shared crate would
-   remove the duplication.
+   remove the duplication. *(Partly done in the tidy-up of December 2026: the pipe address is now
+   built in one place, `control/wire.rs`, which the window already shares; a separate crate was
+   not made.)*
 7. **The Python reference code** (`led_mon/shared_state.py`) still matches pinned USB positions by
    prefix; it runs only on Linux and was left as it is.
 8. **Each log line opens and closes the file.** Cheap at the monitor's rate of a few lines an hour,
@@ -152,7 +154,8 @@ says how, and which test covers it where one could be written on Linux.
     - `now_playing`'s "skip" setting acted like the default: a whole-panel Now playing set to "skip"
       now moves its panel on to the next page while nothing plays and back when something starts, as
       in Python (`layout::Rotation`, tested; a lone page still shows the clock);
-    - two constants named `KEYBOARD_SIZE` hold different sizes (left for the tidy-up).
+    - two constants named `KEYBOARD_SIZE` held different sizes: renamed in the tidy-up to
+      `keys::KEYBOARD_OUTLINE` (the window's keyboard picture) and `layout::KEYBOARD_ROWS` (the lighting effects).
 
 Comments that were wrong were corrected in the same pass (for example the Math formula header said
 1/0 gives NaN; it gives infinity).

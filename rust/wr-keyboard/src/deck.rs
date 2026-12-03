@@ -15,7 +15,7 @@
 
 use crate::builtin::{self, BuiltinSim, EffectCfg, SimLed};
 use crate::effects::{EffectParams, LinkedEffect, Renderer, Rgb};
-use crate::keys::{self, KeyDef, SideModule, KEYBOARD_SIZE, MODULE_GRID};
+use crate::keys::{self, KeyDef, SideModule, KEYBOARD_OUTLINE, MODULE_GRID};
 use crate::layout::Point;
 use crate::protocol::PaintMode;
 use std::collections::HashMap;
@@ -211,7 +211,7 @@ const SEAM: f32 = 0.05;
 
 /// Key units per module unit: the side module grid (8.25 tall) is shrunk to the keyboard's 6.75.
 fn module_scale() -> f32 {
-    KEYBOARD_SIZE.1 / MODULE_GRID.1
+    KEYBOARD_OUTLINE.1 / MODULE_GRID.1
 }
 
 /// Works out the deck's geometry for this setup. Spacers are half a module wide.
@@ -219,15 +219,23 @@ fn geo(setup: &Setup) -> Geo {
     let module_w = MODULE_GRID.0 * module_scale();
     let spacer_w = module_w / 2.0;
     let has = setup.side != SideModule::None;
-    let inner = KEYBOARD_SIZE.0 + if has { module_w + SEAM } else { 2.0 * (spacer_w + SEAM) };
+    let inner = KEYBOARD_OUTLINE.0 + if has { module_w + SEAM } else { 2.0 * (spacer_w + SEAM) };
     let (kb_x, mod_x) = if !has {
         (PAD + setup.kb_slot.min(2) as f32 * (spacer_w + SEAM), 0.0)
     } else if setup.module_left {
         (PAD + module_w + SEAM, PAD)
     } else {
-        (PAD, PAD + KEYBOARD_SIZE.0 + SEAM)
+        (PAD, PAD + KEYBOARD_OUTLINE.0 + SEAM)
     };
-    Geo { total_w: inner + 2.0 * PAD, total_h: KEYBOARD_SIZE.1 + 2.0 * PAD, kb_x, mod_x, pad: PAD, module_w, spacer_w }
+    Geo {
+        total_w: inner + 2.0 * PAD,
+        total_h: KEYBOARD_OUTLINE.1 + 2.0 * PAD,
+        kb_x,
+        mod_x,
+        pad: PAD,
+        module_w,
+        spacer_w,
+    }
 }
 
 /// Converts an LED color back into QMK hue, saturation and brightness (all 0..=255).
@@ -283,7 +291,7 @@ pub fn paint_color(effect: Rgb, paint: (u8, u8), look: &Look, mode: PaintMode) -
 /// shared 0..=224 space, in proportion to their widths on the deck. Sent with SPAN messages.
 pub fn span_slices(setup: &Setup) -> ((u8, u8), (u8, u8)) {
     let module_w = MODULE_GRID.0 * module_scale();
-    builtin::span_slices(KEYBOARD_SIZE.0, module_w, SEAM, setup.module_left)
+    builtin::span_slices(KEYBOARD_OUTLINE.0, module_w, SEAM, setup.module_left)
 }
 
 /// Every key on the deck, in deck key units.
@@ -297,7 +305,7 @@ pub fn place_keys(setup: &Setup, layer: u8) -> Vec<PlacedKey> {
         out.push(PlacedKey {
             dev: Dev::Keyboard,
             index: i,
-            qmk: keys::qmk_point(&def, KEYBOARD_SIZE),
+            qmk: keys::qmk_point(&def, KEYBOARD_OUTLINE),
             deck: Point { x: g.kb_x + cx, y: g.pad + cy },
             rgb: setup.kb.rgb(),
             rect: R { x: g.kb_x + def.x, y: g.pad + def.y, w: def.w, h: def.h },
@@ -337,11 +345,11 @@ pub struct Shell {
 pub fn shell(setup: &Setup) -> Shell {
     let g = geo(setup);
     // A plate reaches 0.18 units past the keys on every side.
-    let plate = |x: f32, w: f32| R { x: x - 0.18, y: g.pad - 0.18, w: w + 0.36, h: KEYBOARD_SIZE.1 + 0.36 };
+    let plate = |x: f32, w: f32| R { x: x - 0.18, y: g.pad - 0.18, w: w + 0.36, h: KEYBOARD_OUTLINE.1 + 0.36 };
     let has = setup.side != SideModule::None;
     let (left, right, all) = ([true, false, false, true], [false, true, true, false], [true; 4]);
     let mut plates = vec![(
-        plate(g.kb_x, KEYBOARD_SIZE.0),
+        plate(g.kb_x, KEYBOARD_OUTLINE.0),
         if !has {
             all
         } else if setup.module_left {
@@ -363,9 +371,9 @@ pub fn shell(setup: &Setup) -> Shell {
             let x = if i < left {
                 g.pad + i as f32 * (g.spacer_w + SEAM)
             } else {
-                g.kb_x + KEYBOARD_SIZE.0 + SEAM + (i - left) as f32 * (g.spacer_w + SEAM)
+                g.kb_x + KEYBOARD_OUTLINE.0 + SEAM + (i - left) as f32 * (g.spacer_w + SEAM)
             };
-            spacers.push(R { x: x - 0.18, y: g.pad - 0.18, w: g.spacer_w, h: KEYBOARD_SIZE.1 + 0.36 });
+            spacers.push(R { x: x - 0.18, y: g.pad - 0.18, w: g.spacer_w, h: KEYBOARD_OUTLINE.1 + 0.36 });
         }
     }
     Shell { size: (g.total_w, g.total_h), plates, spacers, seam }
