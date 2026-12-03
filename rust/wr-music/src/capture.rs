@@ -600,20 +600,42 @@ impl Registry {
 /// The process-wide shared recordings.
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 
+/// One user's share of a recording, from [`acquire`]. Read the recording through it (it derefs to
+/// [`Capture`]). Dropping it (or passing it to [`release`]) leaves the recording, exactly once: it can't
+/// be copied, so one user can't leave twice and stop a recording someone else still uses.
+pub struct Lease {
+    capture: Arc<Capture>,
+}
+
+impl std::ops::Deref for Lease {
+    type Target = Capture;
+    fn deref(&self) -> &Capture {
+        &self.capture
+    }
+}
+
+/// Leaves the recording; the last one to leave stops it.
+impl Drop for Lease {
+    fn drop(&mut self) {
+        REGISTRY.release(&self.capture);
+    }
+}
+
 /// Starts (or joins) the recording of this input. `input_device` only matters for a microphone ("" =
-/// the default one). `on_device_change` is used only by the call that starts the recording. Call
-/// [`release`] with the result when done. Errs on anything but Windows.
+/// the default one). `on_device_change` is used only by the call that starts the recording. Drop the
+/// [`Lease`] (or pass it to [`release`]) when done. Errs on anything but Windows.
 pub fn acquire(
     input_mode: InputMode,
     input_device: &str,
     on_device_change: Option<DeviceChangeFn>,
-) -> Result<Arc<Capture>, String> {
-    REGISTRY.acquire(&platform_backend(), DEVICE_CHECK, input_mode, input_device, on_device_change)
+) -> Result<Lease, String> {
+    let capture = REGISTRY.acquire(&platform_backend(), DEVICE_CHECK, input_mode, input_device, on_device_change)?;
+    Ok(Lease { capture })
 }
 
-/// Leaves a recording; the last one to leave stops it.
-pub fn release(capture: &Arc<Capture>) {
-    REGISTRY.release(capture)
+/// Leaves a recording; the last one to leave stops it. The same as dropping the lease.
+pub fn release(lease: Lease) {
+    drop(lease);
 }
 
 #[cfg(test)]

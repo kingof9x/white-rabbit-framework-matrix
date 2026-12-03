@@ -85,17 +85,46 @@ pub fn ac_online() -> Option<bool> {
 
 /// Which port the charger is in, from framework_tool --pd-info.
 ///
-/// Runs on a short-lived thread and waits for the tool without a time limit. None when the tool is
-/// missing, fails (it may need admin rights), or names no charging port.
+/// Runs on a short-lived thread. Waits at most `PD_INFO_LIMIT` for the tool (like `thermal.rs` does for
+/// --thermal); a tool that takes longer is killed. None when the tool is missing, fails (it may need
+/// admin rights), is too slow, or names no charging port.
 fn charger_port() -> Option<String> {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+    const PD_INFO_LIMIT: Duration = Duration::from_secs(10);
     let tool = crate::thermal::find_framework_tool()?;
-    let out = Command::new(tool)
+    let mut child = Command::new(tool)
         .arg("--pd-info")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-        .output()
+        .spawn()
         .ok()?;
-    parse_pd_info(&String::from_utf8_lossy(&out.stdout))
+    // The output is read on its own thread, so a full pipe can't hold the tool up while we wait.
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stdout.read_to_end(&mut text);
+        text
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < PD_INFO_LIMIT => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                warn!("framework_tool --pd-info took too long; the charger's port is unknown");
+                return None;
+            }
+        }
+    }
+    let out = reader.join().ok()?;
+    parse_pd_info(&String::from_utf8_lossy(&out))
 }
 
 /// One property of a device node as raw bytes; None if the device doesn't have it.

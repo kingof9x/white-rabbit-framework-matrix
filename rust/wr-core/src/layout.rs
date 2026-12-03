@@ -242,6 +242,9 @@ pub struct Rotation {
     since: HashMap<(String, String), f64>,
     /// While true nothing moves on, not even "next app" (Ctrl+Alt+Shift+F / U).
     pub frozen: bool,
+    /// Nothing is playing now (and the monitor has heard so from Windows). A whole-panel Now playing
+    /// app set to "skip" then hands its panel on to the next page at once. Set by the monitor's loop.
+    pub nothing_playing: bool,
 }
 
 /// What changed in one step: whether the left / right panel moved to another app.
@@ -251,6 +254,11 @@ pub struct Changed {
     pub left: bool,
     /// The right panel now shows a different app (or apps).
     pub right: bool,
+}
+
+/// A Now playing app set to "skip" when nothing plays (the default when the option is missing).
+fn skips_when_idle(app: &App) -> bool {
+    app.name == "now-playing" && app.arg_str("when_idle").as_deref().unwrap_or("skip") == "skip"
 }
 
 /// Which half of a panel owns the whole panel: `Some(0)` the top, `Some(1)` the bottom, `None` neither
@@ -272,7 +280,64 @@ impl Rotation {
     /// Starts every quarter at its first app. Timers start at the first `step`.
     pub fn new(layout: Layout) -> Rotation {
         let index = QUADRANTS.iter().map(|q| (q.to_string(), 0)).collect();
-        Rotation { layout, index, since: HashMap::new(), frozen: false }
+        Rotation { layout, index, since: HashMap::new(), frozen: false, nothing_playing: false }
+    }
+
+    /// True when some quarter has a Now playing app set to "skip" (the default) among other pages, so
+    /// the monitor should keep asking Windows what is playing even while another page shows.
+    pub fn has_skipping_now_playing(&self) -> bool {
+        QUADRANTS.iter().any(|q| {
+            let apps = self.layout.apps(q);
+            apps.len() > 1 && apps.iter().any(skips_when_idle)
+        })
+    }
+
+    /// Something started playing: each panel with a Now playing page set to "skip" goes back to that
+    /// page (both halves), as in Python. Returns which panels changed. Does nothing while frozen.
+    pub fn back_to_now_playing(&mut self, now: f64) -> Changed {
+        let mut changed = Changed::default();
+        if self.frozen {
+            return changed;
+        }
+        for (top, bottom) in [("top-left", "bottom-left"), ("top-right", "bottom-right")] {
+            let Some(page) = self.layout.apps(top).iter().position(skips_when_idle) else { continue };
+            if page == self.index[top] {
+                continue;
+            }
+            for q in [top, bottom] {
+                if page < self.layout.apps(q).len() {
+                    self.index.insert(q.to_string(), page);
+                    let name = self.layout.apps(q)[page].name.clone();
+                    self.since.insert((q.to_string(), name), now);
+                }
+            }
+            if top.contains("left") {
+                changed.left = true;
+            } else {
+                changed.right = true;
+            }
+        }
+        changed
+    }
+
+    /// The quarters whose panel is taken by a Now playing app set to "skip" while nothing plays: both
+    /// halves of that panel move on at the next step (Python's "skipping quadrants").
+    fn skipping_quarters(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !self.nothing_playing {
+            return out;
+        }
+        for (top, bottom) in [("top-left", "bottom-left"), ("top-right", "bottom-right")] {
+            let owner_q = match owner(self.current(top), self.current(bottom)) {
+                Some(0) => top,
+                Some(_) => bottom,
+                None => continue,
+            };
+            if skips_when_idle(self.current(owner_q)) && self.layout.apps(owner_q).len() > 1 {
+                out.extend([top, bottom]);
+            }
+        }
+        out
     }
 
     /// A new layout (the window saved it): start every quarter again from its first app.
@@ -299,12 +364,13 @@ impl Rotation {
         let mut changed = Changed::default();
         // Worked out before anything moves, so a change is judged by what was on screen.
         let hidden = self.hidden_quarters();
+        let skipping = self.skipping_quarters();
         for q in QUADRANTS {
             let app = self.current(q).clone();
             let since = self.since(q, &app.name, now);
             // While frozen the timers keep their start times, so when unfrozen every app that is past
             // its time moves on at the next step.
-            let due = now - since >= app.duration as f64 || next_app;
+            let due = now - since >= app.duration as f64 || next_app || skipping.contains(&q);
             if due && !self.frozen {
                 // A change under a whole-panel app is not visible, so it does not count as a change
                 // for the panel (on a change the monitor re-sends the panel's scrolling on/off flag,
@@ -423,6 +489,58 @@ quadrants:
         let c = r.step(100.5, true);
         assert!(c.left);
         assert!(matches!(r.panel(false), PanelApps::Whole(ref a) if a.name == "time"));
+    }
+
+    /// Proves a whole-panel Now playing set to "skip" hands its panel on while nothing plays, keeps it
+    /// while something plays, and the panel goes back to it when playing starts.
+    #[test]
+    fn now_playing_skips_when_idle_and_comes_back() {
+        const NP: &str = r#"
+duration: 60
+quadrants:
+  top-left:
+  - app:
+    name: now-playing
+    scope: panel
+  - app:
+    name: cpu
+  bottom-left:
+  - app:
+    name: noop
+  - app:
+    name: mem-bat
+  top-right:
+  - app:
+    name: now-playing
+    scope: panel
+    args:
+      when_idle: clock
+  - app:
+    name: disk
+  bottom-right:
+  - app:
+    name: noop
+"#;
+        let mut r = Rotation::new(Layout::parse(NP).unwrap());
+        assert!(r.has_skipping_now_playing());
+        r.step(0.0, false);
+        // Something plays: nothing moves before its time
+        r.step(1.0, false);
+        assert!(matches!(r.panel(false), PanelApps::Whole(ref a) if a.name == "now-playing"));
+        // Nothing plays: the left panel goes on at once; the right one is set to show the clock, so stays
+        r.nothing_playing = true;
+        let c = r.step(2.0, false);
+        assert!(c.left && !c.right);
+        assert!(matches!(r.panel(false), PanelApps::Halves(ref t, ref b) if t.name == "cpu" && b.name == "mem-bat"));
+        assert!(matches!(r.panel(true), PanelApps::Whole(ref a) if a.name == "now-playing"));
+        // and it stays on the next page (no skipping there)
+        assert_eq!(r.step(3.0, false), Changed::default());
+        // Playing again: back to Now playing
+        r.nothing_playing = false;
+        let c = r.back_to_now_playing(4.0);
+        assert!(c.left && !c.right);
+        assert!(matches!(r.panel(false), PanelApps::Whole(ref a) if a.name == "now-playing"));
+        assert_eq!(r.back_to_now_playing(5.0), Changed::default());
     }
 
     /// Proves the layout shipped with the app (`led_mon/config.yaml`) parses.

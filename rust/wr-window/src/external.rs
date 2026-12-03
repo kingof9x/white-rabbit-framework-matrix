@@ -251,7 +251,8 @@ fn read_fc_port(config: &Path) -> Option<u16> {
     let v = tag.split("value=").nth(1)?;
     // The value is quoted with " or '; read up to the matching quote.
     let quote = v.chars().next()?;
-    let value: String = v[1..].chars().take_while(|c| *c != quote).collect();
+    // (Skipped by its own length: a non-ASCII character there would otherwise be cut in two and panic.)
+    let value: String = v[quote.len_utf8()..].chars().take_while(|c| *c != quote).collect();
     value.trim().parse::<u16>().ok().filter(|p| *p > 0)
 }
 
@@ -615,6 +616,11 @@ mod tests {
         std::fs::write(&file, r#"<service><env name="FRAMEWORK_CONTROL_PORT" value="8090"/></service>"#).unwrap();
         assert_eq!(read_fc_port(&file), Some(8090));
         std::fs::write(&file, r#"<service><env name="OTHER" value="1"/></service>"#).unwrap();
+        assert_eq!(read_fc_port(&file), None);
+        // Non-ASCII text right after value= doesn't panic.
+        std::fs::write(&file, "<env name=\"FRAMEWORK_CONTROL_PORT\" value=\u{2019}8090\u{2019}/>").unwrap();
+        assert_eq!(read_fc_port(&file), Some(8090));
+        std::fs::write(&file, "<env name=\"FRAMEWORK_CONTROL_PORT\" value=é").unwrap();
         assert_eq!(read_fc_port(&file), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

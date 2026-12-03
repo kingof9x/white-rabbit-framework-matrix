@@ -21,12 +21,11 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use wr_music::capture::{self, Capture, DEFAULT_MICROPHONE, FFT_SIZE};
+use wr_music::capture::{self, Lease, DEFAULT_MICROPHONE, FFT_SIZE};
 use wr_music::settings::{FallSpeed, InputMode, NO_BAR_OPTIONS};
 use wr_music::{MusicPanel, Settings, Stereo, STYLES};
 
@@ -121,7 +120,7 @@ struct State {
     microphones: Vec<String>,
     /// The recording the preview listens to, while the page is showing. Shared with the rest of the window
     /// through wr-music's registry: the same input is recorded once however many users it has.
-    capture: Option<Arc<Capture>>,
+    capture: Option<Lease>,
     /// Which input `capture` is (or failed to be), so it isn't reopened when nothing changed.
     capture_key: Option<(InputMode, String)>,
     /// Why listening failed, shown instead of the sound check.
@@ -164,7 +163,7 @@ impl State {
     /// Leaves the recording (wr-music stops it when nobody else uses it).
     fn stop_listening(&mut self) {
         if let Some(c) = self.capture.take() {
-            capture::release(&c);
+            capture::release(c);
         }
         self.capture_key = None;
     }

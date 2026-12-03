@@ -1070,24 +1070,25 @@ impl Game for RabbitRun {
             self.carrot_wait += 2.0 + self.rng.random();
         }
         let fall = self.speed() * dt;
-        for t in self.rocks.iter_mut().chain(self.carrots.iter_mut()) {
-            t.1 += fall;
-        }
-        // Collisions use whole rows (the fractional row is truncated). A rock is hit if any of its
-        // four cells overlaps the rabbit; a carrot (drawn with a dim leaf above it) is caught if its
+        // Collisions use whole rows (the fractional row is truncated), and test every row passed
+        // through in this frame, not only where things end up: on a slow frame at top speed a rock can
+        // fall several rows at once and would otherwise jump over the rabbit. A rock is hit if any of
+        // its four cells overlaps the rabbit; a carrot (drawn with a dim leaf above it) is caught if its
         // cell or the one below is on the rabbit.
         let rabbit = self.rabbit_cells();
+        let rows = |y: f64| (y as i64)..=((y + fall) as i64);
         for &(rx, ry) in &self.rocks {
-            let y = ry as i64;
-            if [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|(dx, dy)| rabbit.contains(&(rx + dx, y + dy))) {
+            let hit = rows(ry)
+                .any(|y| [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|(dx, dy)| rabbit.contains(&(rx + dx, y + dy))));
+            if hit {
                 self.over = true;
             }
         }
         let before = self.carrots.len();
-        self.carrots.retain(|&(cx, cy)| {
-            let y = cy as i64;
-            !(rabbit.contains(&(cx, y)) || rabbit.contains(&(cx, y + 1)))
-        });
+        self.carrots.retain(|&(cx, cy)| !rows(cy).any(|y| rabbit.contains(&(cx, y)) || rabbit.contains(&(cx, y + 1))));
+        for t in self.rocks.iter_mut().chain(self.carrots.iter_mut()) {
+            t.1 += fall;
+        }
         self.score += (before - self.carrots.len()) as u32;
         // Forget what has fallen off the bottom.
         self.rocks.retain(|r| r.1 < HEIGHT as f64);
@@ -1404,6 +1405,19 @@ mod tests {
         assert!(r.over());
         let g = r.draw();
         assert!(g.v.contains(&1.0));
+    }
+
+    /// On a very slow frame a rock falls past the rabbit's rows in one step; that still counts as a hit.
+    #[test]
+    fn rabbit_run_rock_cannot_jump_over_the_rabbit() {
+        let mut r = RabbitRun::new(18, Rng::new(6));
+        r.rock_wait = 100.0;
+        r.carrot_wait = 100.0;
+        let (cx, cy) = r.rabbit_cells()[0];
+        r.rocks = vec![(cx, (cy - 3) as f64)];
+        // 9 rows a second for 2 s: 18 rows, from above the rabbit to off the bottom in one frame.
+        r.update(2.0, Held::default());
+        assert!(r.over());
     }
 
     /// The count-in shows a number, pausing shows the pause sign, and a game left alone ends and shows

@@ -82,8 +82,9 @@ pub struct Options {
     /// LEDs are not lit all the time).
     pub drift: bool,
     /// What to show when nothing is playing: "clock" always shows the clock; "last" keeps showing the
-    /// last cover; "skip" (the default) still shows a paused song's name or cover and otherwise the clock.
-    /// In Python "skip" also skipped the app in the quarter's rotation; this port does not do that part.
+    /// last cover; "skip" (the default) moves the panel on to the layout's next page while nothing plays
+    /// and back when something starts (`layout::Rotation`, driven by the monitor). Drawn anyway (a lone
+    /// page with nothing else to show), "skip" shows a paused song's name or cover, otherwise the clock.
     pub when_idle: String,
 }
 
