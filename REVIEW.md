@@ -80,7 +80,9 @@ to find them again.
    doesn't answer), so two window threads asking at once wait for each other.
 6. **The window duplicates small pieces of the monitor**: `link.rs` has its own copy of the pipe
    address logic and includes the monitor's `control/wire.rs` with `#[path]`. A shared crate would
-   remove the duplication.
+   remove the duplication. *(Partly done in the tidy-up of December 2026: the pipe address is now
+   built in one place, `control/wire.rs`, which the window already shares; a separate crate was
+   not made.)*
 7. **The Python reference code** (`led_mon/shared_state.py`) still matches pinned USB positions by
    prefix; it runs only on Linux and was left as it is.
 8. **Each log line opens and closes the file.** Cheap at the monitor's rate of a few lines an hour,
@@ -129,7 +131,9 @@ so they can be fixed one at a time with a test each.
     `release` without a matching `acquire` stops a shared recording (`wr-music/src/capture.rs`); the
     Rabbit run game checks hits on whole rows, so on a slow frame at top speed a rock can pass through;
     the flasher reports Done without checking the drive went away; `now_playing`'s "skip" setting acts
-    like the default (Python skips the app); two constants named `KEYBOARD_SIZE` hold different sizes.
+    like the default (Python skips the app); two constants named `KEYBOARD_SIZE` hold different sizes
+    *(renamed in the December 2026 tidy-up: `keys::KEYBOARD_OUTLINE` for the window's keyboard picture,
+    `layout::KEYBOARD_ROWS` for the lighting effects)*.
 
 Comments that were wrong were corrected in the same pass (for example the Math formula header said
 1/0 gives NaN; it gives infinity).

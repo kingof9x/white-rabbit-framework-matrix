@@ -47,36 +47,10 @@ pub const MAX_READ_SECONDS: f64 = 3.0;
 /// rather than read into memory without limit.
 const MAX_REPLY: usize = 16 * 1024 * 1024;
 
-/// The current user's login name, cut down to letters, digits, `-` and `_`, for the pipe name.
-/// Checks the same environment variables, in the same order, as the monitor's `control` module (and
-/// Python's `getpass.getuser()`), so both ends build the same pipe name. Falls back to "user".
-fn user_tag() -> String {
-    let name = ["LOGNAME", "USER", "LNAME", "USERNAME"]
-        .iter()
-        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
-        .unwrap_or_else(|| "user".into());
-    let tag: String = name.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
-    if tag.is_empty() {
-        "user".into()
-    } else {
-        tag
-    }
-}
-
-///
-/// Windows: `\\.\pipe\WhiteRabbit-<user>`. Elsewhere: `WhiteRabbit-<user>.sock` in `$XDG_RUNTIME_DIR`
-/// (or the temp folder when that isn't set).
-/// Where the monitor listens (the same name as `control::address` in the monitor).
+/// Where the monitor listens: `\\.\pipe\WhiteRabbit-<user>` on Windows, a socket file elsewhere.
+/// The name is built by the monitor's own `wire::address`, so both ends always agree.
 pub fn address() -> String {
-    if cfg!(windows) {
-        format!(r"\\.\pipe\WhiteRabbit-{}", user_tag())
-    } else {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .filter(|d| !d.is_empty())
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        dir.join(format!("WhiteRabbit-{}.sock", user_tag())).display().to_string()
-    }
+    wire::address(crate::paths::APP_NAME)
 }
 
 /// `Client(address, authkey=key)`: answer the monitor's challenge, then challenge it.

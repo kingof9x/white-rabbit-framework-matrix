@@ -258,6 +258,41 @@ pub fn client_handshake(conn: &mut dyn MessageStream, key: &[u8]) -> io::Result<
     deliver_challenge(conn, key)
 }
 
+/// Python's `_user_tag`: the user name with only letters, digits, - and _.
+///
+/// Used in the pipe/socket name so two Windows users on one PC each get their own channel. The
+/// window compiles this file too, so both ends always build the same name.
+fn user_tag() -> String {
+    // getpass.getuser() looks at these in this order
+    let name = ["LOGNAME", "USER", "LNAME", "USERNAME"]
+        .iter()
+        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
+        .unwrap_or_else(|| "user".into());
+    // Drop anything that could break a pipe or file name (spaces, slashes, dots ...).
+    let tag: String = name.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').collect();
+    if tag.is_empty() {
+        "user".into()
+    } else {
+        tag
+    }
+}
+
+/// Where the monitor listens, the same name as the Python monitor's. `app_name` is "WhiteRabbit".
+///
+/// Windows: `\\.\pipe\WhiteRabbit-<user>`; Linux: `WhiteRabbit-<user>.sock` in XDG_RUNTIME_DIR
+/// (or the temp folder).
+pub fn address(app_name: &str) -> String {
+    if cfg!(windows) {
+        format!(r"\\.\pipe\{}-{}", app_name, user_tag())
+    } else {
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|d| !d.is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        dir.join(format!("{}-{}.sock", app_name, user_tag())).display().to_string()
+    }
+}
+
 /// Tests of the framing and the handshake against Python's behaviour.
 #[cfg(test)]
 mod tests {

@@ -49,7 +49,7 @@ use wr_keyboard::builtin::qmk_hsv;
 use wr_keyboard::deck::{self, Choice, Dev, KbType, Look, PlacedKey, Preview, Scene};
 use wr_keyboard::effects::LinkedEffect;
 use wr_keyboard::engine::{self, Command, EngineHandle, Slot, Status};
-use wr_keyboard::keys::{self, SideModule, KEYBOARD_SIZE, MODULE_GRID};
+use wr_keyboard::keys::{self, SideModule, KEYBOARD_OUTLINE, MODULE_GRID};
 use wr_keyboard::protocol::{DeviceKind, LightState, Paint, PaintMode, EFFECT_NAMES};
 use wr_keyboard::settings::{self, Saved};
 use wr_keyboard::{audio_src, render};
@@ -375,7 +375,7 @@ impl State {
     /// in the app's key list, and the painted color of that key (or None) goes in the LED's slot.
     fn paint_for(&self, dev: Dev, d: &engine::DeviceStatus) -> Vec<Paint> {
         let (defs, size) = match dev {
-            Dev::Keyboard => (keys::keyboard_keys(), KEYBOARD_SIZE),
+            Dev::Keyboard => (keys::keyboard_keys(), KEYBOARD_OUTLINE),
             Dev::Module => (keys::macropad_keys(self.layer()), MODULE_GRID),
         };
         keys::map_leds_to_keys(&d.leds, &defs, size).into_iter().map(|k| self.s.paint.get(&(dev, k)).copied()).collect()
@@ -577,7 +577,7 @@ impl State {
             };
             let colors = &self.status.audio_colors[n];
             let (defs, size) = match dev {
-                Dev::Keyboard => (keys::keyboard_keys(), KEYBOARD_SIZE),
+                Dev::Keyboard => (keys::keyboard_keys(), KEYBOARD_OUTLINE),
                 Dev::Module => (keys::macropad_keys(self.layer()), MODULE_GRID),
             };
             for (led, key) in keys::map_leds_to_keys(&d.leds, &defs, size).into_iter().enumerate() {
