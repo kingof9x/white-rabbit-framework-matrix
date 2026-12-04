@@ -178,6 +178,9 @@ pub struct DeviceStatus {
     pub led_cal: Option<proto::LedCal>,
     /// Keyboard F12 shortcuts on/off; None on the macropad and older firmware.
     pub shortcuts: Option<bool>,
+    /// The painted keys the device had when it was found (one entry per LED), None if it couldn't
+    /// say. The Lighting page shows them when it has no painting of its own for the device.
+    pub saved_paint: Option<Vec<proto::Paint>>,
     /// USB serial number, used to remember each keyboard's type (clear / black / white keycaps).
     pub serial: Option<String>,
 }
@@ -259,6 +262,8 @@ struct Open {
     combos: Option<proto::Combos>,
     led_cal: Option<proto::LedCal>,
     shortcuts: Option<bool>,
+    /// The painted keys it had when it was found (see `DeviceStatus::saved_paint`).
+    saved_paint: Option<Vec<proto::Paint>>,
 }
 
 /// What [`start`] returns: the way in (commands) and the way out (status). Dropping it shuts the
@@ -818,10 +823,22 @@ impl Engine {
                         if keymap.is_some() { "" } else { ", keymap read failed" },
                         combos_note
                     );
+                    // Painting saved inside the device lights its keys on top of every effect (and
+                    // at boot), even when the Lighting page shows none, so log what it holds.
+                    let saved_paint = match dev.paint(leds.len()) {
+                        Ok(p) => {
+                            wr_core::info!("{} saved painting: {}", kind.name(), describe_paint(p.as_deref(), &leds));
+                            p
+                        }
+                        Err(e) => {
+                            wr_core::warn!("{}: reading its painted keys failed: {e}", kind.name());
+                            None
+                        }
+                    };
                     let combos = combos_read.and_then(|r| r.ok().flatten());
                     self.open.insert(
                         key(kind),
-                        Open { dev, paint_hidden: false, info, leds, keymap, combos, led_cal, shortcuts },
+                        Open { dev, paint_hidden: false, info, leds, keymap, combos, led_cal, shortcuts, saved_paint },
                     );
                     added = true;
                 }
@@ -912,6 +929,7 @@ impl Engine {
                             combos: o.combos,
                             led_cal: o.led_cal,
                             shortcuts: o.shortcuts,
+                            saved_paint: o.saved_paint.clone(),
                             serial: o.dev.serial.clone(),
                         }),
                     ));
@@ -1245,9 +1263,41 @@ impl Engine {
     }
 }
 
+/// The log text for a device's painted keys: "none", or how many and, for each, the LED number,
+/// its place (x, y in QMK's 0..224 x 0..64 space, y grows downwards) and its hue and saturation.
+fn describe_paint(paint: Option<&[proto::Paint]>, leds: &[LedPoint]) -> String {
+    let Some(paint) = paint else {
+        return "the firmware can't say".into();
+    };
+    let keys: Vec<String> = paint
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let (h, s) = (*p)?;
+            let at = leds.get(i).map(|l| format!(" at ({}, {})", l.x, l.y)).unwrap_or_default();
+            Some(format!("LED {i}{at} hue {h} sat {s}"))
+        })
+        .collect();
+    if keys.is_empty() {
+        "none".into()
+    } else {
+        format!("{} painted: {}", keys.len(), keys.join(", "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The log line names each painted LED with its place, so a diagnostics file shows stray
+    /// painting saved on a device.
+    #[test]
+    fn saved_painting_log_text() {
+        let leds = [LedPoint { x: 0, y: 64, flags: 4 }, LedPoint { x: 75, y: 64, flags: 4 }];
+        assert_eq!(describe_paint(Some(&[None, None]), &leds), "none");
+        assert_eq!(describe_paint(None, &leds), "the firmware can't say");
+        assert_eq!(describe_paint(Some(&[Some((0, 255)), None]), &leds), "1 painted: LED 0 at (0, 64) hue 0 sat 255");
+    }
     use crate::keycodes::{Board, KC_F1};
     use std::time::Duration;
 
