@@ -374,11 +374,40 @@ impl State {
     /// The device reports its LEDs' positions; `map_leds_to_keys` matches each LED to the nearest key
     /// in the app's key list, and the painted color of that key (or None) goes in the LED's slot.
     fn paint_for(&self, dev: Dev, d: &engine::DeviceStatus) -> Vec<Paint> {
+        self.led_keys(dev, d).into_iter().map(|k| self.s.paint.get(&(dev, k)).copied()).collect()
+    }
+
+    /// For each of the device's LEDs, the index of the key it sits under in the app's key list.
+    fn led_keys(&self, dev: Dev, d: &engine::DeviceStatus) -> Vec<usize> {
         let (defs, size) = match dev {
             Dev::Keyboard => (keys::keyboard_keys(), KEYBOARD_OUTLINE),
             Dev::Module => (keys::macropad_keys(self.layer()), MODULE_GRID),
         };
-        keys::map_leds_to_keys(&d.leds, &defs, size).into_iter().map(|k| self.s.paint.get(&(dev, k)).copied()).collect()
+        keys::map_leds_to_keys(&d.leds, &defs, size)
+    }
+
+    /// Painting saved inside a device lights its keys on top of every effect, even though the
+    /// Lighting page didn't know about it (Callum's red macropad keys, probably left over from the
+    /// old keyboard app). When the page has no painting for that device, it takes the device's, so
+    /// those keys show up on the page and "Clear painting" then "Save as default" removes them.
+    /// Returns whether it took any.
+    fn adopt_saved_paint(&mut self, kind: DeviceKind, d: &engine::DeviceStatus) -> bool {
+        let dev = if kind == DeviceKind::Keyboard { Dev::Keyboard } else { Dev::Module };
+        let Some(saved) = &d.saved_paint else {
+            return false;
+        };
+        if self.s.paint.keys().any(|(k, _)| *k == dev) || saved.iter().all(Option::is_none) {
+            return false;
+        }
+        let mut n = 0;
+        for (k, p) in self.led_keys(dev, d).into_iter().zip(saved) {
+            if let Some(c) = p {
+                self.s.paint.entry((dev, k)).or_insert(*c);
+                n += 1;
+            }
+        }
+        wr_core::info!("Lighting page: showing {n} painted keys saved on the {}", kind.name().to_lowercase());
+        true
     }
 
     /// Both devices with whether they have RGB lights in the current setup (a white-backlit keyboard
@@ -916,6 +945,7 @@ fn tick(app: &AppWindow, st: &mut State) {
                 st.s.module = st.s.kb;
             }
             push_cal(app, &status, kind);
+            st.adopt_saved_paint(kind, d);
             adopted_any = true;
         }
     }

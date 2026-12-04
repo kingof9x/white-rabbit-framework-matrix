@@ -189,6 +189,22 @@ impl Device {
         }
     }
 
+    /// The painted keys the device has now (one entry per LED, None = not painted). Right after it
+    /// was plugged in that is what it saved, so it shows painting the Lighting page doesn't know
+    /// about (for example left over from the old keyboard app). None if the firmware can't say.
+    pub fn paint(&self, led_count: usize) -> Result<Option<Vec<proto::Paint>>> {
+        let mut out = Vec::with_capacity(led_count);
+        for req in proto::paint_requests(led_count.min(255) as u8) {
+            match self.transact(&req) {
+                Ok(p) => out.extend(proto::parse_paint(&p)),
+                Err(DeviceError::Protocol(ProtocolError::Unsupported)) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
+        out.truncate(led_count);
+        Ok(Some(out))
+    }
+
     /// Whether the keyboard's F12 shortcuts are on; None if the firmware has none.
     pub fn shortcuts(&self) -> Result<Option<bool>> {
         match self.transact(&proto::shortcuts_request()) {
@@ -392,6 +408,19 @@ mod tests {
     use super::*;
     use crate::keycodes::app_code;
     use crate::sim::SimPort;
+
+    /// Painting saved on the macropad (the four bottom-left keys red, say) reads back per LED.
+    #[test]
+    fn saved_painting_reads_back() {
+        let pad = Device::new(DeviceKind::Macropad, Box::new(SimPort::macropad()));
+        assert_eq!(pad.paint(24).unwrap(), Some(vec![None; 24]));
+        let mut want = vec![None; 24];
+        for i in [0, 1, 20, 23] {
+            want[i] = Some((0, 255));
+        }
+        pad.transact_many(&proto::encode_paint(&want)).unwrap();
+        assert_eq!(pad.paint(24).unwrap(), Some(want));
+    }
 
     /// Keymap reads and writes, Fn lock and the macropad combos all work end to end through
     /// `Device` against the simulator.
