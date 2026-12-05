@@ -193,6 +193,25 @@ pub fn render(look: BatteryLook, leds: &[LedPoint], charge: Charge, t: f32) -> V
         .collect()
 }
 
+/// The picture at `bright` (1..=255) on the LEDs, whatever the macropad's own brightness is.
+///
+/// The macropad dims every frame the PC sends twice: by its brightness `val` (Lighting page) and by
+/// its LED calibration gains (where the "LED power" slider dims evenly). So each color is scaled up
+/// by both first. Only the strongest gain counts, so the red/green/blue balance stays as calibrated.
+/// A color that would go past 255 is capped as a whole, keeping its hue.
+pub fn at_brightness(colors: &[Rgb], bright: u8, val: u8, gains: Option<[u8; 3]>) -> Vec<Rgb> {
+    let gain = gains.map(|g| g.into_iter().max().unwrap_or(255)).unwrap_or(255).max(1) as f32;
+    let k = (bright.max(1) as f32 / 255.0) * (255.0 / val.max(1) as f32) * (255.0 / gain);
+    colors
+        .iter()
+        .map(|c| {
+            let top = c.iter().copied().max().unwrap_or(0) as f32 * k;
+            let k = if top > 255.0 { 255.0 / c.iter().copied().max().unwrap_or(1) as f32 } else { k };
+            c.map(|v| (v as f32 * k).round().min(255.0) as u8)
+        })
+        .collect()
+}
+
 /// The battery right now; None on a PC without a battery or when Windows can't say.
 #[cfg(windows)]
 pub fn read() -> Option<Charge> {
@@ -273,6 +292,20 @@ mod tests {
         assert_eq!(warning(11, GREEN), ORANGE);
         assert_eq!(warning(10, GREEN), RED);
         assert_eq!(warning(0, GREEN), RED);
+    }
+
+    #[test]
+    fn brightness_is_independent_of_the_lighting_sliders() {
+        // Full brightness, no dimming on the device: unchanged.
+        assert_eq!(at_brightness(&[GREEN], 255, 255, None), vec![GREEN]);
+        // Half brightness asked: half the green.
+        assert_eq!(at_brightness(&[GREEN], 128, 255, Some([255; 3])), vec![[0, 128, 0]]);
+        // The device's brightness at half doubles what is sent, so the LEDs end up the same.
+        assert_eq!(at_brightness(&[GREEN], 64, 128, None), vec![[0, 128, 0]]);
+        // LED power dimmed to half through the gains: doubled too; the color balance is kept.
+        assert_eq!(at_brightness(&[[0, 100, 0]], 255, 255, Some([128, 128, 120])), vec![[0, 199, 0]]);
+        // Can't go past full: capped, keeping the hue.
+        assert_eq!(at_brightness(&[[255, 30, 20]], 255, 64, None), vec![[255, 30, 20]]);
     }
 
     #[test]

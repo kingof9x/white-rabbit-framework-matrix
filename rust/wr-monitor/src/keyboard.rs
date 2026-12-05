@@ -77,6 +77,8 @@ struct Inner {
     running: Want,
     /// The battery look the engine was last given for the macropad.
     running_battery: BatteryLook,
+    /// The battery brightness the engine was last given.
+    running_bright: u8,
 }
 
 /// The keyboard part of the monitor. Made once in `app::run`, shared as `Arc` (see `job`).
@@ -119,6 +121,7 @@ impl KeyboardJob {
                 engine: None,
                 running: Want::Nothing,
                 running_battery: BatteryLook::Off,
+                running_bright: 0,
             }),
             file,
             demo,
@@ -185,7 +188,8 @@ impl KeyboardJob {
         let want = if held { Want::Nothing } else { want_of(&inner.settings, inner.audio_on) };
         // The battery on the macropad (Macropad page) runs beside whatever the keyboard shows.
         let battery = if held { BatteryLook::Off } else { inner.settings.pad_battery };
-        if want == inner.running && battery == inner.running_battery {
+        let bright = inner.settings.pad_battery_bright;
+        if want == inner.running && battery == inner.running_battery && bright == inner.running_bright {
             return;
         }
         info!(
@@ -217,12 +221,16 @@ impl KeyboardJob {
                     Want::Audio(set) => engine.send(Command::SetAudio(Some(set.clone()))),
                 }
             }
+            if fresh || bright != inner.running_bright {
+                engine.send(Command::SetBatteryBrightness(bright));
+            }
             if fresh || battery != inner.running_battery {
                 engine.send(Command::SetBattery(battery));
             }
         }
         inner.running = want;
         inner.running_battery = battery;
+        inner.running_bright = bright;
     }
 
     /// The window's "keyboard" command:

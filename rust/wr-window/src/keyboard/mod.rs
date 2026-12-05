@@ -709,6 +709,7 @@ fn push_all(app: &AppWindow, st: &State) {
     });
     g.set_module_left(s.setup.module_left);
     g.set_pad_battery(BatteryLook::ALL.iter().position(|l| *l == s.pad_battery).unwrap_or(0) as i32);
+    g.set_pad_battery_bright(s.pad_battery_bright as i32);
     let look = st.edit_look();
     g.set_show_effect(settings::choice_str(look.choice).into());
     g.set_show_hue(look.hue as i32);
@@ -944,7 +945,24 @@ fn tick(app: &AppWindow, st: &mut State) {
             if st.s.join && kind == DeviceKind::Keyboard {
                 st.s.module = st.s.kb;
             }
-            push_cal(app, &status, kind);
+            let i = if kind == DeviceKind::Keyboard { 0 } else { 1 };
+            // LED power set below the device's own drive current by an earlier version: switch it to
+            // the even dimming (see `cal_to_device`) at the same setting, and keep that on the device.
+            if let Some(c) = d.led_cal.filter(|c| c.current < c.default_current && st.s.cal_power[i] == 0) {
+                let cal = cal_to_device(c.current, c.gains, c.default_current);
+                wr_core::info!(
+                    "{}: LED power {} was below its own {}; now dimming evenly instead",
+                    kind.name(),
+                    c.current,
+                    c.default_current
+                );
+                st.s.cal_power[i] = c.current;
+                st.engine.send(Command::SetLedCal { kind, cal, save: true });
+                if let Slot::Ready(d) = st.status.slot_mut(kind) {
+                    d.led_cal = Some(cal);
+                }
+            }
+            push_cal(app, &st.status, kind, st.s.cal_power[i]);
             st.adopt_saved_paint(kind, d);
             adopted_any = true;
         }
@@ -1052,7 +1070,8 @@ fn tick(app: &AppWindow, st: &mut State) {
         // device's memory only after 800 ms without changes, to spare the flash/EEPROM writes.
         if st.cal_dirty[i].is_some_and(|t| t.elapsed() >= Duration::from_millis(800)) {
             st.cal_dirty[i] = None;
-            if let Some(cal) = cal_from_window(app, i) {
+            if let Some((cal, power)) = cal_from_window(app, &st.status, i) {
+                st.s.cal_power[i] = power;
                 st.engine.send(Command::SetLedCal { kind, cal, save: true });
             }
         }
@@ -1301,35 +1320,66 @@ fn push_mics(app: &AppWindow, st: &State) {
     g.set_audio_input(st.s.audio_mic as i32);
 }
 
-/// Puts one device's LED calibration into the window's sliders.
+/// What a device is sent for the "LED power" slider at `power` and the red/green/blue sliders.
 ///
-/// When the device can't report calibration (older firmware), neutral values are shown (current 104,
-/// all gains 255) and the sliders are marked unknown so the page greys them out.
-fn push_cal(app: &AppWindow, status: &Status, kind: DeviceKind) {
-    let g = app.global::<App>();
-    let cal = ready(status, kind).and_then(|d| d.led_cal);
-    let c = cal.unwrap_or(wr_keyboard::protocol::LedCal { current: 104, gains: [255; 3], default_current: 104 });
-    if kind == DeviceKind::Keyboard {
-        g.set_kb_cal_known(cal.is_some());
-        g.set_kb_cal_current(c.current as i32);
-        g.set_kb_cal_r(c.gains[0] as i32);
-        g.set_kb_cal_g(c.gains[1] as i32);
-        g.set_kb_cal_b(c.gains[2] as i32);
+/// LED power used to be the LED chip's drive current all the way down. Below the device's own
+/// current (`default`) the chip can't drive every group of LEDs evenly: some groups go dark or show
+/// only their red (Callum's dim red bottom-left macropad keys, with keys coming back group by group
+/// as the slider went up). So below `default` the current stays at `default` and the keys are dimmed
+/// through the red/green/blue gains instead, which dims every key evenly. Above it, the current goes up.
+pub(crate) fn cal_to_device(power: u8, gains: [u8; 3], default: u8) -> wr_keyboard::protocol::LedCal {
+    let power = power.max(1);
+    if default == 0 || power >= default {
+        return wr_keyboard::protocol::LedCal { current: power, gains, default_current: default };
+    }
+    let f = power as f32 / default as f32;
+    let gains = gains.map(|g| ((g as f32 * f).round() as u8).max(1));
+    wr_keyboard::protocol::LedCal { current: default, gains, default_current: default }
+}
+
+/// The sliders for what a device has stored: the reverse of [`cal_to_device`]. `power` is the LED
+/// power last chosen in the app (0 = not known); the device only keeps the dimmed gains.
+pub(crate) fn cal_from_device(cal: wr_keyboard::protocol::LedCal, power: u8) -> (u8, [u8; 3]) {
+    let d = cal.default_current;
+    if power > 0 && power < d && cal.current == d {
+        let gains = cal.gains.map(|g| (g as f32 * d as f32 / power as f32).round().clamp(1.0, 255.0) as u8);
+        (power, gains)
     } else {
-        g.set_mod_cal_known(cal.is_some());
-        g.set_mod_cal_current(c.current as i32);
-        g.set_mod_cal_r(c.gains[0] as i32);
-        g.set_mod_cal_g(c.gains[1] as i32);
-        g.set_mod_cal_b(c.gains[2] as i32);
+        (cal.current, cal.gains)
     }
 }
 
-/// One device's LED calibration as the window's sliders show it (0 keyboard, 1 macropad).
+/// Puts one device's LED calibration into the window's sliders. `power` is the LED power the app
+/// last chose for it (see [`cal_from_device`]).
+///
+/// When the device can't report calibration (older firmware), neutral values are shown (current 104,
+/// all gains 255) and the sliders are marked unknown so the page greys them out.
+fn push_cal(app: &AppWindow, status: &Status, kind: DeviceKind, power: u8) {
+    let g = app.global::<App>();
+    let cal = ready(status, kind).and_then(|d| d.led_cal);
+    let c = cal.unwrap_or(wr_keyboard::protocol::LedCal { current: 104, gains: [255; 3], default_current: 104 });
+    let (current, gains) = cal_from_device(c, power);
+    if kind == DeviceKind::Keyboard {
+        g.set_kb_cal_known(cal.is_some());
+        g.set_kb_cal_current(current as i32);
+        g.set_kb_cal_r(gains[0] as i32);
+        g.set_kb_cal_g(gains[1] as i32);
+        g.set_kb_cal_b(gains[2] as i32);
+    } else {
+        g.set_mod_cal_known(cal.is_some());
+        g.set_mod_cal_current(current as i32);
+        g.set_mod_cal_r(gains[0] as i32);
+        g.set_mod_cal_g(gains[1] as i32);
+        g.set_mod_cal_b(gains[2] as i32);
+    }
+}
+
+/// One device's LED calibration as the window's sliders show it (0 keyboard, 1 macropad): what to
+/// send the device, and the LED power slider's value to remember.
 ///
 /// None when the device's calibration is unknown (so nothing is sent). Values are clamped to 1..255:
-/// a current or gain of 0 would turn a color, or the whole device, off. `default_current` is not
-/// sent to the device, so 0 is a placeholder.
-fn cal_from_window(app: &AppWindow, which: usize) -> Option<wr_keyboard::protocol::LedCal> {
+/// a current or gain of 0 would turn a color, or the whole device, off.
+fn cal_from_window(app: &AppWindow, status: &Status, which: usize) -> Option<(wr_keyboard::protocol::LedCal, u8)> {
     let g = app.global::<App>();
     let b = |v: i32| v.clamp(1, 255) as u8;
     let (known, cur, r, gr, bl) = if which == 0 {
@@ -1337,7 +1387,9 @@ fn cal_from_window(app: &AppWindow, which: usize) -> Option<wr_keyboard::protoco
     } else {
         (g.get_mod_cal_known(), g.get_mod_cal_current(), g.get_mod_cal_r(), g.get_mod_cal_g(), g.get_mod_cal_b())
     };
-    known.then_some(wr_keyboard::protocol::LedCal { current: b(cur), gains: [b(r), b(gr), b(bl)], default_current: 0 })
+    let kind = if which == 0 { DeviceKind::Keyboard } else { DeviceKind::Macropad };
+    let default = ready(status, kind).and_then(|d| d.led_cal).map(|c| c.default_current)?;
+    known.then(|| (cal_to_device(b(cur), [b(r), b(gr), b(bl)], default), b(cur)))
 }
 
 /// The app theme's accent color as RGB, for the selected-key outline in the picture.
@@ -1491,6 +1543,7 @@ pub fn wire(app: &AppWindow) {
             .set_audio_keys(KeyReact::ALL.iter().position(|k| *k == st.s.audio_keys).unwrap_or(0) as i32);
         st.find_microphones();
         // The battery charge on the macropad, if chosen (the background part showed it until now)
+        st.engine.send(Command::SetBatteryBrightness(st.s.pad_battery_bright));
         st.engine.send(Command::SetBattery(st.s.pad_battery));
         // The background part had the audio show running: carry it on in the window seamlessly.
         if audio_was_on {
@@ -1651,6 +1704,11 @@ pub fn wire(app: &AppWindow) {
         st.engine.send(Command::SetBattery(st.s.pad_battery));
         app.global::<App>().set_pad_battery(which);
     });
+    // The battery picture's own brightness slider; saved with the settings.
+    on!(on_pad_battery_bright_changed, |app, st| {
+        st.s.pad_battery_bright = app.global::<App>().get_pad_battery_bright().clamp(1, 255) as u8;
+        st.engine.send(Command::SetBatteryBrightness(st.s.pad_battery_bright));
+    });
     // Fn lock on: the keyboard's top row sends F1..F12 without Fn; off: media and brightness keys.
     on!(on_fn_lock_chosen, |_app, st, on: bool| {
         st.engine.send(Command::SetFnLock(on));
@@ -1718,7 +1776,8 @@ pub fn wire(app: &AppWindow) {
     on!(on_cal_changed, |app, st, which: i32| {
         let i = which.clamp(0, 1) as usize;
         let kind = if i == 0 { DeviceKind::Keyboard } else { DeviceKind::Macropad };
-        if let Some(cal) = cal_from_window(&app, i) {
+        if let Some((cal, power)) = cal_from_window(&app, &st.status, i) {
+            st.s.cal_power[i] = power;
             st.engine.send(Command::SetLedCal { kind, cal, save: false });
             st.cal_dirty[i] = Some(Instant::now());
         }
@@ -1735,7 +1794,8 @@ pub fn wire(app: &AppWindow) {
                 if let Slot::Ready(d) = st.status.slot_mut(kind) {
                     d.led_cal = Some(cal);
                 }
-                push_cal(&app, &st.status, kind);
+                st.s.cal_power[i] = cal.default_current;
+                push_cal(&app, &st.status, kind, cal.default_current);
             }
         }
     });
@@ -1909,4 +1969,28 @@ pub fn wire(app: &AppWindow) {
         });
     }
     RUNNING.with(|r| *r.borrow_mut() = Some((st, timer)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Below the device's own current, LED power dims through the gains and the current stays put,
+    /// so every LED group dims evenly; reading it back gives the same sliders.
+    #[test]
+    fn led_power_dims_evenly_below_the_devices_own_current() {
+        let c = cal_to_device(52, [255, 200, 255], 104);
+        assert_eq!(c.current, 104, "the drive current is not lowered");
+        assert_eq!(c.gains, [128, 100, 128]);
+        assert_eq!(cal_from_device(c, 52), (52, [255, 200, 255]));
+        // At or above its own current: the current itself, gains untouched.
+        let c = cal_to_device(150, [255, 255, 240], 104);
+        assert_eq!((c.current, c.gains), (150, [255, 255, 240]));
+        assert_eq!(cal_from_device(c, 150), (150, [255, 255, 240]));
+        // Never set in the app: the device's values as they are.
+        let old = wr_keyboard::protocol::LedCal { current: 40, gains: [255; 3], default_current: 104 };
+        assert_eq!(cal_from_device(old, 0), (40, [255; 3]));
+        // The lowest setting still lights every key a little.
+        assert!(cal_to_device(1, [255; 3], 104).gains.iter().all(|g| *g >= 1));
+    }
 }

@@ -66,6 +66,13 @@ pub struct Saved {
     pub auto_update: bool,
     /// Macropad page: show the laptop's battery charge on the macropad, and in which look.
     pub pad_battery: BatteryLook,
+    /// How bright the battery picture is, 1..=255, whatever the Lighting page's brightness and LED
+    /// power are set to.
+    pub pad_battery_bright: u8,
+    /// The "LED power" slider for the keyboard and the side module, 0 = never set. Below the device's
+    /// own drive current it dims every key evenly (see `wr-window`'s `cal_to_device`), and the
+    /// device only stores the result, so the slider's own value is kept here.
+    pub cal_power: [u8; 2],
 }
 
 impl Saved {
@@ -103,6 +110,8 @@ impl Default for Saved {
             audio_keys: KeyReact::Off,
             auto_update: true,
             pad_battery: BatteryLook::Off,
+            pad_battery_bright: 128,
+            cal_power: [0, 0],
         }
     }
 }
@@ -220,7 +229,8 @@ pub fn to_text(s: &Saved) -> String {
     // The device name goes last on the line, since it may contain spaces.
     out += &format!("audio-input={} {}\n", if s.audio_mic { "mic" } else { "playback" }, s.audio_device);
     out += &format!("audio-colors={}\naudio-keys={}\n", s.audio_colors.key(), s.audio_keys.key());
-    out += &format!("pad-battery={}\n", s.pad_battery.key());
+    out += &format!("pad-battery={}\npad-battery-brightness={}\n", s.pad_battery.key(), s.pad_battery_bright);
+    out += &format!("led-power={} {}\n", s.cal_power[0], s.cal_power[1]);
     if let Some(a) = s.autostart {
         out += &format!("autostart={a}\n");
     }
@@ -284,6 +294,16 @@ pub fn from_text(text: &str) -> Saved {
             "auto-update" => s.auto_update = v != "false",
             "audio-keys" => s.audio_keys = KeyReact::from_key(v).unwrap_or_default(),
             "pad-battery" => s.pad_battery = BatteryLook::from_key(v).unwrap_or_default(),
+            "pad-battery-brightness" => {
+                if let Ok(b) = v.parse::<u8>() {
+                    s.pad_battery_bright = b.max(1);
+                }
+            }
+            "led-power" => {
+                for (slot, n) in s.cal_power.iter_mut().zip(v.split_whitespace()) {
+                    *slot = n.parse().unwrap_or(0);
+                }
+            }
             "audio-colors" => s.audio_colors = AudioColors::from_key(v).unwrap_or_default(),
             "audio-input" => {
                 let (kind, name) = v.split_once(' ').unwrap_or((v, ""));
@@ -387,6 +407,8 @@ mod tests {
         s.audio_colors = AudioColors::One(170.0 / 255.0, 1.0);
         s.audio_keys = KeyReact::Ripple;
         s.pad_battery = BatteryLook::Shape;
+        s.pad_battery_bright = 60;
+        s.cal_power = [90, 40];
         s.audio_device = "Microphone (Realtek(R) Audio)".into();
         s.paint.insert((Dev::Keyboard, 30), (128, 255));
         s.paint.insert((Dev::Module, 3), (0, 0));
