@@ -250,6 +250,9 @@ export global Kb {
     in property <int> pad-battery;
     in property <string> battery-now;
     callback pad-battery-chosen(int);
+    // The battery picture's own brightness, 1..255
+    in-out property <int> pad-battery-bright;
+    callback pad-battery-bright-changed();
 
     // Updates
     in property <string> version;

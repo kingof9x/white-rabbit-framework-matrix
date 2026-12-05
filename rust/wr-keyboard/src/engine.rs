@@ -118,6 +118,8 @@ pub enum Command {
     /// The macropad shows the battery charge in this look (Off = its normal lighting). While it does,
     /// the PC draws the macropad and Linked effects and the audio show only draw the keyboard.
     SetBattery(BatteryLook),
+    /// How bright the battery picture is (1..=255), whatever the macropad's brightness and LED power.
+    SetBatteryBrightness(u8),
     /// Look for devices now instead of waiting for the next scan.
     Rescan,
     /// Give the lights back to the devices and end the thread (see [`EngineHandle::shutdown`]).
@@ -264,6 +266,8 @@ struct Open {
     shortcuts: Option<bool>,
     /// The painted keys it had when it was found (see `DeviceStatus::saved_paint`).
     saved_paint: Option<Vec<proto::Paint>>,
+    /// Its brightness (0..=255) as last read; the device dims the PC's frames by it.
+    val: u8,
 }
 
 /// What [`start`] returns: the way in (commands) and the way out (status). Dropping it shuts the
@@ -382,6 +386,8 @@ struct Engine {
     fps_timer: Instant,
     /// The macropad's battery look (Off = not showing the battery).
     battery: BatteryLook,
+    /// The battery picture's brightness (see `Command::SetBatteryBrightness`).
+    battery_bright: u8,
     /// The charge last read, and when; None = read on the next battery frame.
     charge: Option<Charge>,
     charge_read: Option<Instant>,
@@ -437,6 +443,7 @@ impl Engine {
             frames: 0,
             fps_timer: Instant::now(),
             battery: BatteryLook::Off,
+            battery_bright: 255,
             charge: None,
             charge_read: None,
             battery_frame: Instant::now(),
@@ -715,6 +722,12 @@ impl Engine {
                 }
             }
             Command::SetBattery(look) => self.set_battery(look),
+            Command::SetBatteryBrightness(b) => {
+                self.battery_bright = b.max(1);
+                if self.shows_battery() {
+                    self.render_battery();
+                }
+            }
             Command::Rescan => {
                 self.last_scan = None;
             }
@@ -838,7 +851,18 @@ impl Engine {
                     let combos = combos_read.and_then(|r| r.ok().flatten());
                     self.open.insert(
                         key(kind),
-                        Open { dev, paint_hidden: false, info, leds, keymap, combos, led_cal, shortcuts, saved_paint },
+                        Open {
+                            dev,
+                            paint_hidden: false,
+                            info,
+                            leds,
+                            keymap,
+                            combos,
+                            led_cal,
+                            shortcuts,
+                            saved_paint,
+                            val: 255,
+                        },
                     );
                     added = true;
                 }
@@ -918,6 +942,7 @@ impl Engine {
                 Ok((info, (state, streaming))) => {
                     let o = self.open.get_mut(&key(kind)).unwrap();
                     o.info = info.clone();
+                    o.val = state.val;
                     updates.push((
                         kind,
                         Slot::Ready(DeviceStatus {
@@ -1200,7 +1225,9 @@ impl Engine {
         };
         let charge = self.charge.unwrap_or(Charge { percent: 0, charging: false });
         let colors = battery::render(self.battery, &o.leds, charge, t);
-        if let Err(e) = o.dev.transact_many(&proto::encode_frame(&colors)) {
+        // The window's picture shows the colors as drawn; the macropad gets them at the chosen brightness.
+        let sent = battery::at_brightness(&colors, self.battery_bright, o.val, o.led_cal.map(|c| c.gains));
+        if let Err(e) = o.dev.transact_many(&proto::encode_frame(&sent)) {
             self.fail(DeviceKind::Macropad, e);
             return;
         }

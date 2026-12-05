@@ -2,7 +2,7 @@
 import { Theme } from "../theme.slint";
 import { Kb } from "state.slint";
 import { Card, Group, Hint, Body, RadioButton } from "../widgets.slint";
-import { OnOff } from "parts.slint";
+import { OnOff, SliderRow } from "parts.slint";
 
 export component KbMacropadPage inherits VerticalLayout {
     spacing: 12px;
@@ -35,6 +35,13 @@ export component KbMacropadPage inherits VerticalLayout {
                 RadioButton { text: "Bar graph"; checked: Kb.pad-battery == 2; clicked => { Kb.pad-battery-chosen(2); } }
                 RadioButton { text: "Battery shape"; checked: Kb.pad-battery == 3; clicked => { Kb.pad-battery-chosen(3); } }
             }
+            if Kb.pad-battery != 0: SliderRow {
+                label: "Brightness";
+                minimum: 1;
+                value <=> Kb.pad-battery-bright;
+                changed => { Kb.pad-battery-bright-changed(); }
+            }
+            if Kb.pad-battery != 0: Hint { text: "Only for the battery picture: the Lighting page's brightness and LED power don't change it."; }
             if Kb.battery-now != "": Hint { text: Kb.battery-now; }
         }
     }
