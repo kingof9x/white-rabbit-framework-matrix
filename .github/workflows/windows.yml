@@ -282,6 +282,7 @@ jobs:
           name: WhiteRabbit-setup.exe
           path: dist/WhiteRabbit-setup.exe
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
@@ -290,6 +291,7 @@ jobs:
           path: dist/WhiteRabbit-portable.zip
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
 
       - name: Upload the app exe on its own
         uses: actions/upload-artifact@v4
@@ -297,6 +299,7 @@ jobs:
           name: WhiteRabbit.exe
           path: dist/WhiteRabbit/WhiteRabbit.exe
           if-no-files-found: error
+          retention-days: 7
 
       - name: Upload the LED Matrix firmware
         uses: actions/upload-artifact@v4
@@ -304,6 +307,7 @@ jobs:
           name: ledmatrix.uf2
           path: dist/ledmatrix.uf2
           if-no-files-found: error
+          retention-days: 7
 
   release:
     # A v* tag, or Run workflow with a version (default "next"), publishes a GitHub Release,
