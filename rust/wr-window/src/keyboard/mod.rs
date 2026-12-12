@@ -1030,12 +1030,14 @@ fn tick(app: &AppWindow, st: &mut State) {
         if let Some(prev) = st.last_kb_state {
             // Count it as a change made on the keyboard only if: it changed since last frame; it
             // is not what this window last asked for; the PC isn't streaming to it; the audio show
-            // is off; this window sent nothing for 1.5 s (its own sends take a moment to show up
-            // in the status); and it is a firmware effect.
+            // is off; the Lighting page's white test is off (it sets plain white on the devices
+            // itself, which must not become the chosen look); this window sent nothing for 1.5 s
+            // (its own sends take a moment to show up in the status); and it is a firmware effect.
             if now != prev
                 && now != ours
                 && !d.streaming
                 && !st.audio_on
+                && !st.white_test
                 && st.last_live.elapsed() > Duration::from_millis(1500)
                 && (1..=44).contains(&now.mode)
             {
@@ -1046,6 +1048,13 @@ fn tick(app: &AppWindow, st: &mut State) {
                     val: now.val,
                     speed: now.speed,
                 };
+                wr_core::info!(
+                    "Keyboard changed its own lighting: effect {}, hue {}, sat {}, brightness {}",
+                    now.mode,
+                    now.hue,
+                    now.sat,
+                    now.val
+                );
                 if st.joined() {
                     st.s.module = st.s.kb;
                 }
@@ -1808,6 +1817,9 @@ pub fn wire(app: &AppWindow) {
         } else {
             st.send_current(false);
         }
+        // The devices change colour because of this window: give the status a moment to catch up
+        // before a change is taken as one made on the keyboard itself.
+        st.last_live = Instant::now();
     });
     // Color codes typed or pasted into a color picker
     {
