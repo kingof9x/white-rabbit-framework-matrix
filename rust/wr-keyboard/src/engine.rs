@@ -121,8 +121,9 @@ pub enum Command {
     /// How bright the battery picture is (1..=255), whatever the macropad's brightness and LED power.
     SetBatteryBrightness(u8),
     /// Battery saving: show the lights at this percentage of the user's own brightness (100 = as set,
-    /// 0 = off). Nothing is saved on the devices, and the user's own brightness comes back at 100 or
-    /// when the engine stops.
+    /// 0 = off). Done with the LED colour gains (like "LED power"), so the look, painted keys and the
+    /// PC's frames are never touched. Nothing is saved on the devices; the user's own gains come back
+    /// at 100 or when the engine stops.
     SetSaving(u8),
     /// Look for devices now instead of waiting for the next scan.
     Rescan,
@@ -272,9 +273,9 @@ struct Open {
     saved_paint: Option<Vec<proto::Paint>>,
     /// Its brightness (0..=255) as last read; the device dims the PC's frames by it.
     val: u8,
-    /// While Battery saving dims it: its look as the user set it (restored afterwards), and the
-    /// brightness sent instead (to notice the user changing it on the keyboard meanwhile).
-    undimmed: Option<(LightState, u8)>,
+    /// Battery saving has dimmed it (its gains on the device are lower than `led_cal`, which stays
+    /// the user's own).
+    dimmed: bool,
 }
 
 /// What [`start`] returns: the way in (commands) and the way out (status). Dropping it shuts the
@@ -409,9 +410,16 @@ struct Engine {
     combos_retry: (Instant, u8),
 }
 
-/// A brightness at `percent` of `val`.
-fn scaled(val: u8, percent: u8) -> u8 {
-    (val as u32 * percent.min(100) as u32 / 100) as u8
+/// The calibration that shows a device at `percent` of its own (`own`) brightness, or None at 100.
+/// Gains below 1 would mean "full" to the firmware, so 1 is the lowest; "off" (0) also turns the
+/// driver current right down, which leaves the LEDs dark.
+fn saving_cal(own: proto::LedCal, percent: u8) -> Option<proto::LedCal> {
+    if percent >= 100 {
+        return None;
+    }
+    let gains = own.gains.map(|g| ((g as u32 * percent as u32 / 100) as u8).max(1));
+    let current = if percent == 0 { 1 } else { own.current };
+    Some(proto::LedCal { current, gains, ..own })
 }
 
 /// The key of a device in `Engine::open`.
@@ -538,24 +546,11 @@ impl Engine {
     fn handle(&mut self, c: Command) {
         match c {
             Command::SetState { kind, state, save } => {
-                let saving = self.saving;
-                if let Some(o) = self.open.get_mut(&key(kind)) {
+                if let Some(o) = self.open.get(&key(kind)) {
                     // Validate the effect id first (no message is sent for a bad one), then send and wait.
-                    // While Battery saving dims the lights an unsaved look only goes out dimmed (below);
-                    // a saved one is saved at the user's brightness first.
-                    let mut res = proto::set_state(&state, save, o.info.effect_count)
+                    let res = proto::set_state(&state, save, o.info.effect_count)
                         .map_err(device::DeviceError::from)
-                        .and_then(|r| if saving < 100 && !save { Ok(Default::default()) } else { o.dev.transact(&r) });
-                    // While Battery saving dims the lights, this becomes the look to come back to, and
-                    // the device gets it dimmed (unsaved, so the saved copy keeps the user's brightness).
-                    if saving < 100 && res.is_ok() {
-                        let val = scaled(state.val, saving);
-                        o.undimmed = Some((state, val));
-                        res = proto::set_state(&LightState { val, ..state }, false, o.info.effect_count)
-                            .map_err(device::DeviceError::from)
-                            .and_then(|r| o.dev.transact(&r));
-                    }
-                    let o = &self.open[&key(kind)];
+                        .and_then(|r| o.dev.transact(&r));
                     // Choosing a firmware effect takes the device out of host mode, which silently
                     // stopped the battery picture when the Lighting page sent the macropad its look.
                     // If the PC is still drawing this device, put it straight back into host mode:
@@ -725,7 +720,14 @@ impl Engine {
             Command::SetLedCal { kind, cal, save } => {
                 if let Some(o) = self.open.get_mut(&key(kind)) {
                     match o.dev.transact(&proto::set_led_cal(&cal, save)) {
-                        Ok(_) => o.led_cal = Some(cal),
+                        Ok(_) => {
+                            o.led_cal = Some(cal);
+                            // The user's new calibration, dimmed again while Battery saving is on
+                            o.dimmed = false;
+                            if self.saving < 100 {
+                                self.apply_saving();
+                            }
+                        }
                         Err(e) => self.fail(kind, e),
                     }
                 }
@@ -900,7 +902,7 @@ impl Engine {
                             shortcuts,
                             saved_paint,
                             val: 255,
-                            undimmed: None,
+                            dimmed: false,
                         },
                     );
                     added = true;
@@ -982,23 +984,10 @@ impl Engine {
                 Ok((info, proto::parse_state(&p)))
             });
             match res {
-                Ok((info, (mut state, streaming))) => {
+                Ok((info, (state, streaming))) => {
                     let o = self.open.get_mut(&key(kind)).unwrap();
                     o.info = info.clone();
                     o.val = state.val;
-                    // While dimmed, the pages see the user's own look, not the dimmed one. A different
-                    // brightness than the one sent means the user changed it on the keyboard: keep that
-                    // as the dimmed brightness and work out the brightness to come back to from it.
-                    if let Some((own, sent)) = o.undimmed {
-                        let own_val = if state.val != sent && self.saving > 0 {
-                            (state.val as u32 * 100 / self.saving as u32).min(255) as u8
-                        } else {
-                            own.val
-                        };
-                        let own = LightState { val: own_val, ..state };
-                        o.undimmed = Some((own, state.val));
-                        state = own;
-                    }
                     updates.push((
                         kind,
                         Slot::Ready(DeviceStatus {
@@ -1215,41 +1204,23 @@ impl Engine {
     }
 
     /// Battery saving: dims every open device to `self.saving` percent of its own brightness (0 =
-    /// off), or at 100 gives each its own look back. Nothing is saved on the devices. A device's own
-    /// look is read once, when it is first dimmed, and kept in `Open::undimmed`.
+    /// off), or at 100 gives each its own calibration back. It lowers the LED colour gains, which the
+    /// firmware applies last to every LED (effects, painted keys and the PC's frames alike), so the
+    /// look and the painting are never changed. Nothing is saved on the devices. A device on firmware
+    /// without LED calibration is left as it is.
     fn apply_saving(&mut self) {
         let kinds: Vec<DeviceKind> = self.open.values().map(|o| o.dev.kind).collect();
         for kind in kinds {
-            let pc_draws = self.pc_draws(kind);
             let saving = self.saving;
             let o = self.open.get_mut(&key(kind)).unwrap();
-            let res = if saving >= 100 {
-                let Some((own, _)) = o.undimmed.take() else { continue };
-                o.val = own.val;
-                proto::set_state(&own, false, o.info.effect_count).map_err(device::DeviceError::from)
-            } else {
-                // The look as the user set it: kept from the first dimming, else read now.
-                let own = match o.undimmed {
-                    Some((own, _)) => Ok(own),
-                    None => o.dev.transact(&proto::state_request()).map(|p| proto::parse_state(&p).0),
-                };
-                own.and_then(|own| {
-                    let val = scaled(own.val, saving);
-                    o.undimmed = Some((own, val));
-                    o.val = val;
-                    proto::set_state(&LightState { val, ..own }, false, o.info.effect_count)
-                        .map_err(device::DeviceError::from)
-                })
+            let Some(own) = o.led_cal else { continue };
+            let cal = match saving_cal(own, saving) {
+                Some(cal) => cal,
+                None if o.dimmed => own,
+                None => continue,
             };
-            let o = &self.open[&key(kind)];
-            // Setting a look takes the device out of host mode: put it back if the PC draws it.
-            let res = res.and_then(|r| o.dev.transact(&r)).and_then(|_| {
-                if pc_draws {
-                    o.dev.transact(&proto::set_host_mode(true))?;
-                }
-                Ok(())
-            });
-            if let Err(e) = res {
+            o.dimmed = saving < 100;
+            if let Err(e) = o.dev.transact(&proto::set_led_cal(&cal, false)) {
                 self.fail(kind, e);
             }
         }
@@ -1323,13 +1294,11 @@ impl Engine {
         let charge = self.charge.unwrap_or(Charge { percent: 0, charging: false });
         let colors = battery::render(self.battery, &o.leds, charge, t);
         // The window's picture shows the colors as drawn; the macropad gets them at the chosen brightness.
+        // Battery saving dims it with the device's gains like everything else; "off" sends it dark.
         let sent = if self.saving == 0 {
-            // Battery saving "off": a dark picture (the device's brightness is 0 too)
             vec![[0, 0, 0]; colors.len()]
         } else {
-            // Battery saving dims the battery picture like everything else
-            let bright = (self.battery_bright as u32 * self.saving as u32 / 100).max(1) as u8;
-            battery::at_brightness(&colors, bright, o.val, o.led_cal.map(|c| c.gains))
+            battery::at_brightness(&colors, self.battery_bright, o.val, o.led_cal.map(|c| c.gains))
         };
         if let Err(e) = o.dev.transact_many(&proto::encode_frame(&sent)) {
             self.fail(DeviceKind::Macropad, e);
@@ -1547,30 +1516,29 @@ mod tests {
         h.shutdown();
     }
 
-    /// Battery saving dims without the pages noticing: while dimmed the status keeps showing the
-    /// user's own brightness (also for a look chosen meanwhile), and it is still that afterwards.
+    /// Battery saving dims with the LED gains only: the gains go down evenly (never to 0, which the
+    /// firmware reads as full), "off" also turns the current down, and the look is never touched.
     #[test]
-    fn battery_saving_keeps_the_users_own_brightness() {
-        assert_eq!((scaled(200, 50), scaled(255, 0), scaled(77, 100)), (100, 0, 77));
+    fn battery_saving_scales_the_gains_only() {
+        let own = proto::LedCal { current: 0x80, gains: [255, 200, 100], default_current: 0x80 };
+        assert_eq!(saving_cal(own, 100), None);
+        assert_eq!(saving_cal(own, 50).unwrap().gains, [127, 100, 50]);
+        assert_eq!(saving_cal(own, 50).unwrap().current, 0x80);
+        let off = saving_cal(own, 0).unwrap();
+        assert_eq!((off.gains, off.current), ([1, 1, 1], 1));
         let mut h = start(|| {}, true);
         wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
         let state = proto::LightState { val: 200, ..Default::default() };
         h.send(Command::SetState { kind: DeviceKind::Keyboard, state, save: false });
         wait_for(&h, "the keyboard at 200", |s| keyboard(s).is_some_and(|d| d.state.val == 200));
-        h.send(Command::SetSaving(50));
-        // Two status refreshes (one a second) while dimmed: still the user's own 200
-        std::thread::sleep(Duration::from_millis(2200));
-        assert_eq!(keyboard(&h.status.lock().unwrap()).map(|d| d.state.val), Some(200));
-        // A brightness chosen while dimmed is the one that comes back
-        h.send(Command::SetState {
-            kind: DeviceKind::Keyboard,
-            state: proto::LightState { val: 120, ..state },
-            save: false,
-        });
-        wait_for(&h, "the keyboard at 120", |s| keyboard(s).is_some_and(|d| d.state.val == 120));
+        h.send(Command::SetSaving(0));
+        std::thread::sleep(Duration::from_millis(1200));
         h.send(Command::SetSaving(100));
         std::thread::sleep(Duration::from_millis(1200));
-        assert_eq!(keyboard(&h.status.lock().unwrap()).map(|d| d.state.val), Some(120));
+        let st = h.status.lock().unwrap();
+        let d = keyboard(&st).unwrap();
+        assert_eq!((d.state.mode, d.state.val), (state.mode, 200), "the look is untouched");
+        drop(st);
         h.shutdown();
     }
 }
