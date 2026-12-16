@@ -118,7 +118,7 @@ impl Default for Saved {
 
 /// The folder that holds per-user settings: %APPDATA% on Windows, else $XDG_CONFIG_HOME or
 /// ~/.config (so tests and Linux builds have somewhere to look). None if none is set.
-fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from))

@@ -37,7 +37,7 @@ export component PowerView inherits VerticalLayout {
     Card {
         icon: @image-url("../icons/lock_closed.svg");
         title: "When Windows is locked";
-        help: "Everything goes dark when you lock the PC (Windows key + L) and comes back when you sign in again.";
+        help: "Everything goes dark when you lock the PC (Windows key + L). Touch a key and it lights up for 30 seconds so you can sign in.";
         Switch {
             checked <=> PowerPage.off-when-locked;
             toggled(on) => { PowerPage.changed("off_when_locked", on ? 1 : 0); }

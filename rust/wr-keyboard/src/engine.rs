@@ -422,6 +422,68 @@ fn saving_cal(own: proto::LedCal, percent: u8) -> Option<proto::LedCal> {
     Some(proto::LedCal { current, gains, ..own })
 }
 
+/// Battery saving's note of what it sent: `keyboard-dim.txt` in White Rabbit's settings folder, one
+/// line per dimmed device: "<kind> <own current> <own r g b> <sent current> <sent r g b>".
+///
+/// The dimmed gains live only in the device's memory, so a device that is opened again while dimmed
+/// (Windows woke its USB after the lock screen, or the window took over from the tray) reads back
+/// the dimmed values. Without this note they would be taken for the user's own brightness and
+/// "restored" later, leaving the lights dark or dim for good. Both programs (tray and window) use it.
+fn dim_file() -> Option<std::path::PathBuf> {
+    crate::settings::config_dir().map(|d| d.join("WhiteRabbit").join("keyboard-dim.txt"))
+}
+
+fn kind_word(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Keyboard => "keyboard",
+        DeviceKind::Macropad => "macropad",
+    }
+}
+
+/// Parses the note's lines into (kind word, own, sent); bad lines are skipped.
+fn parse_dim_note(text: &str) -> Vec<(String, [u8; 4], [u8; 4])> {
+    text.lines()
+        .filter_map(|line| {
+            let mut w = line.split_whitespace();
+            let kind = w.next()?.to_string();
+            let n: Vec<u8> = w.map(|x| x.parse().ok()).collect::<Option<Vec<u8>>>()?;
+            (n.len() == 8).then(|| (kind, [n[0], n[1], n[2], n[3]], [n[4], n[5], n[6], n[7]]))
+        })
+        .collect()
+}
+
+fn cal_words(c: &proto::LedCal) -> [u8; 4] {
+    [c.current, c.gains[0], c.gains[1], c.gains[2]]
+}
+
+/// What the note says `kind`'s own calibration is, if `read` (just read from the device) is exactly
+/// what Battery saving sent it.
+fn own_from_note(text: &str, kind: DeviceKind, read: proto::LedCal) -> Option<proto::LedCal> {
+    parse_dim_note(text)
+        .into_iter()
+        .find(|(k, _, sent)| k == kind_word(kind) && *sent == cal_words(&read))
+        .map(|(_, own, _)| proto::LedCal { current: own[0], gains: [own[1], own[2], own[3]], ..read })
+}
+
+/// The note with `kind`'s line replaced by (own, sent), or removed when None.
+fn update_dim_note(text: &str, kind: DeviceKind, entry: Option<(proto::LedCal, proto::LedCal)>) -> String {
+    let mut out = String::new();
+    for (k, own, sent) in parse_dim_note(text) {
+        if k != kind_word(kind) {
+            out += &format!(
+                "{k} {} {} {} {} {} {} {} {}\n",
+                own[0], own[1], own[2], own[3], sent[0], sent[1], sent[2], sent[3]
+            );
+        }
+    }
+    if let Some((own, sent)) = entry {
+        let (o, s) = (cal_words(&own), cal_words(&sent));
+        out +=
+            &format!("{} {} {} {} {} {} {} {} {}\n", kind_word(kind), o[0], o[1], o[2], o[3], s[0], s[1], s[2], s[3]);
+    }
+    out
+}
+
 /// The key of a device in `Engine::open`.
 fn key(kind: DeviceKind) -> u8 {
     match kind {
@@ -853,7 +915,20 @@ impl Engine {
                     }
                     // These extras are optional: None when the firmware is too old or a read fails.
                     let keymap = dev.keymap().ok();
-                    let led_cal = dev.led_cal().ok().flatten();
+                    let mut led_cal = dev.led_cal().ok().flatten();
+                    // Still dimmed by Battery saving from before (see `dim_file`): its own values are in the note.
+                    let mut dimmed = false;
+                    if let (Some(read), false) = (led_cal, self.demo) {
+                        let note = dim_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                        if let Some(own) = own_from_note(&note, kind, read) {
+                            wr_core::info!(
+                                "{} is still dimmed by Battery saving; using its own brightness",
+                                kind.name()
+                            );
+                            led_cal = Some(own);
+                            dimmed = true;
+                        }
+                    }
                     let shortcuts = if kind == DeviceKind::Keyboard { dev.shortcuts().ok().flatten() } else { None };
                     let combos_read = if kind == DeviceKind::Macropad { Some(dev.combos()) } else { None };
                     // One line per device in the log, so a diagnostics file shows which firmware it
@@ -902,7 +977,7 @@ impl Engine {
                             shortcuts,
                             saved_paint,
                             val: 255,
-                            dimmed: false,
+                            dimmed,
                         },
                     );
                     added = true;
@@ -914,8 +989,9 @@ impl Engine {
         self.stock = stock;
         if added {
             self.rebuild_layout();
-            // A device plugged in while Battery saving dims the others is dimmed too.
-            if self.saving < 100 {
+            // A device plugged in while Battery saving dims the others is dimmed too, and one found
+            // still dimmed from before gets its own brightness back.
+            if self.saving < 100 || self.open.values().any(|o| o.dimmed) {
                 self.apply_saving();
             }
         }
@@ -1220,8 +1296,17 @@ impl Engine {
                 None => continue,
             };
             o.dimmed = saving < 100;
-            if let Err(e) = o.dev.transact(&proto::set_led_cal(&cal, false)) {
-                self.fail(kind, e);
+            match o.dev.transact(&proto::set_led_cal(&cal, false)) {
+                Ok(_) => {
+                    if !self.demo {
+                        if let Some(f) = dim_file() {
+                            let note = std::fs::read_to_string(&f).unwrap_or_default();
+                            let entry = (saving < 100).then_some((own, cal));
+                            let _ = std::fs::write(&f, update_dim_note(&note, kind, entry));
+                        }
+                    }
+                }
+                Err(e) => self.fail(kind, e),
             }
         }
     }
@@ -1518,6 +1603,20 @@ mod tests {
 
     /// Battery saving dims with the LED gains only: the gains go down evenly (never to 0, which the
     /// firmware reads as full), "off" also turns the current down, and the look is never touched.
+    #[test]
+    fn a_device_found_still_dimmed_gets_its_own_brightness_back() {
+        let own = proto::LedCal { current: 0x80, gains: [255, 200, 100], default_current: 0x80 };
+        let sent = saving_cal(own, 0).unwrap();
+        let note = update_dim_note("", DeviceKind::Keyboard, Some((own, sent)));
+        let note = update_dim_note(&note, DeviceKind::Macropad, Some((own, saving_cal(own, 50).unwrap())));
+        assert_eq!(own_from_note(&note, DeviceKind::Keyboard, sent), Some(own));
+        // Not what was sent (the device restarted, or the user changed it): the device's own values.
+        assert_eq!(own_from_note(&note, DeviceKind::Keyboard, own), None);
+        let note = update_dim_note(&note, DeviceKind::Keyboard, None);
+        assert_eq!(own_from_note(&note, DeviceKind::Keyboard, sent), None);
+        assert!(own_from_note(&note, DeviceKind::Macropad, saving_cal(own, 50).unwrap()).is_some());
+    }
+
     #[test]
     fn battery_saving_scales_the_gains_only() {
         let own = proto::LedCal { current: 0x80, gains: [255, 200, 100], default_current: 0x80 };

@@ -243,6 +243,8 @@ pub struct Monitor {
     pub presence: Box<dyn Fn() -> (bool, u64) + Send>,
     /// What Battery saving does right now, and the reason last written to the log.
     saving: (wr_core::saving::Now, &'static str),
+    /// When Windows was locked (None while it isn't).
+    locked_at: Option<Instant>,
 }
 
 /// Says so on the text line once when the battery drops to 20% (again after charging): Python's
@@ -359,6 +361,7 @@ impl Monitor {
             low_battery: LowBattery::default(),
             presence: Box::new(crate::presence::facts),
             saving: (wr_core::saving::Now::NORMAL, "plugged in"),
+            locked_at: None,
         }
     }
 
@@ -367,8 +370,15 @@ impl Monitor {
     fn follow_saving(&mut self) -> wr_core::saving::Now {
         let saving = self.shared.settings.lock().unwrap().saving.clone();
         let (on_battery, idle) = (self.presence)();
+        // Locked: dark, except for a while after a key press on the lock screen
         let locked = self.shared.locked.load(Ordering::SeqCst);
-        let (now, why) = saving.now(on_battery, locked, idle);
+        if !locked {
+            self.locked_at = None;
+        } else if self.locked_at.is_none() {
+            self.locked_at = Some(Instant::now());
+        }
+        let locked_seconds = self.locked_at.map(|t| t.elapsed().as_secs());
+        let (now, why) = saving.now(on_battery, wr_core::saving::lock_keeps_dark(locked_seconds, idle), idle);
         if (now, why) != self.saving {
             if now.off != self.saving.0.off || now.percent != self.saving.0.percent || why != self.saving.1 {
                 info!("Battery saving: {}", now.describe(why));

@@ -23,6 +23,20 @@ pub const REDRAW_PER_SECOND: [u32; 4] = [10, 5, 2, 1];
 /// The choices offered for "Read sensors", in seconds.
 pub const SENSOR_SECONDS: [u32; 4] = [1, 2, 5, 10];
 
+/// On the lock screen, a key press or touch brings the lights back for this long (so the password can
+/// be typed on a lit keyboard), then they go dark again.
+pub const LOCKED_WAKE_SECONDS: u64 = 30;
+
+/// Whether "When Windows is locked" should keep the lights dark right now. `locked_seconds`: how long
+/// Windows has been locked (None = not locked). `idle_seconds`: time since the last input. Input in
+/// the first 2 seconds after locking (letting go of Win+L) doesn't count.
+pub fn lock_keeps_dark(locked_seconds: Option<u64>, idle_seconds: u64) -> bool {
+    match locked_seconds {
+        None => false,
+        Some(locked) => !(idle_seconds + 2 < locked && idle_seconds < LOCKED_WAKE_SECONDS),
+    }
+}
+
 /// The user's choices on the Battery saving page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Saving {
@@ -170,6 +184,16 @@ mod tests {
     fn plugged_in_is_always_normal() {
         let s = Saving { dim_on_battery: true, off_after_minutes: 1, ..Saving::default() };
         assert_eq!(s.now(false, true, 99_999).0, Now::NORMAL);
+    }
+
+    /// Locked: dark, but touched on the lock screen the lights come back for a while.
+    #[test]
+    fn the_lock_screen_lights_up_when_touched() {
+        assert!(!lock_keeps_dark(None, 0));
+        assert!(lock_keeps_dark(Some(1), 0), "Win+L itself doesn't count");
+        assert!(lock_keeps_dark(Some(600), 600), "nobody touched it");
+        assert!(!lock_keeps_dark(Some(600), 5), "a key was pressed 5 s ago");
+        assert!(lock_keeps_dark(Some(600), LOCKED_WAKE_SECONDS), "and it goes dark again");
     }
 
     /// On battery: locked turns off, away dims or turns off, dimming uses the chosen percentage, and
