@@ -154,6 +154,7 @@ pub fn smoke_test(ui: &AppWindow, ctx: &Rc<app::Ctx>) {
         "settings",
         "firmware",
         "shortcuts",
+        "power",
         "about",
     ];
     let weak = ui.as_weak();

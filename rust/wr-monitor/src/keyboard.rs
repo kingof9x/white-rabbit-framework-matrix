@@ -79,6 +79,10 @@ struct Inner {
     running_battery: BatteryLook,
     /// The battery brightness the engine was last given.
     running_bright: u8,
+    /// Battery saving's brightness for the devices, in percent of the user's own (100 = as set, 0 = off).
+    saving: u8,
+    /// What the engine was last given for `saving`.
+    running_saving: u8,
 }
 
 /// The keyboard part of the monitor. Made once in `app::run`, shared as `Arc` (see `job`).
@@ -122,6 +126,8 @@ impl KeyboardJob {
                 running: Want::Nothing,
                 running_battery: BatteryLook::Off,
                 running_bright: 0,
+                saving: 100,
+                running_saving: 100,
             }),
             file,
             demo,
@@ -189,7 +195,25 @@ impl KeyboardJob {
         // The battery on the macropad (Macropad page) runs beside whatever the keyboard shows.
         let battery = if held { BatteryLook::Off } else { inner.settings.pad_battery };
         let bright = inner.settings.pad_battery_bright;
+        // While the window holds the keyboard it dims its own engine (it asks the monitor's "status").
+        let saving = if held { 100 } else { inner.saving };
+        if saving != inner.running_saving {
+            match &inner.engine {
+                Some(engine) => engine.send(Command::SetSaving(saving)),
+                // Battery saving needs the engine even when the devices run their own effects
+                None if saving < 100 => {
+                    let engine = inner.engine.insert(engine::start(|| {}, self.demo));
+                    engine.send(Command::SetSaving(saving));
+                }
+                None => {}
+            }
+            inner.running_saving = saving;
+        }
         if want == inner.running && battery == inner.running_battery && bright == inner.running_bright {
+            // Nothing else changed; the engine is only kept for Battery saving while it dims
+            if saving == 100 && want == Want::Nothing && battery == BatteryLook::Off {
+                inner.engine = None;
+            }
             return;
         }
         info!(
@@ -201,12 +225,15 @@ impl KeyboardJob {
             },
             battery.key()
         );
-        if want == Want::Nothing && battery == BatteryLook::Off {
+        if want == Want::Nothing && battery == BatteryLook::Off && saving == 100 {
             // Dropping the engine hands the lights back to the devices' saved effects
             inner.engine = None;
         } else {
             let fresh = inner.engine.is_none();
             let engine = inner.engine.get_or_insert_with(|| engine::start(|| {}, self.demo));
+            if fresh && saving < 100 {
+                engine.send(Command::SetSaving(saving));
+            }
             if fresh || want != inner.running {
                 match &want {
                     Want::Nothing => {
@@ -280,6 +307,14 @@ impl KeyboardJob {
         self.apply(&mut inner);
     }
 
+    /// Battery saving: the keyboard and macropad at `percent` of the user's own brightness (100 = as
+    /// set, 0 = off). Called by the main loop when it changes.
+    pub fn set_percent(&self, percent: u8) {
+        let mut inner = self.lock();
+        inner.saving = percent.min(100);
+        self.apply(&mut inner);
+    }
+
     /// The "Open an app" programs, one per key (Ctrl+Shift+Alt+F13 onwards; "" = not set).
     /// Read by the tray window when it (re-)registers the keys.
     pub fn apps(&self) -> Vec<String> {
@@ -292,6 +327,7 @@ impl KeyboardJob {
         inner.engine = None;
         inner.running = Want::Nothing;
         inner.running_battery = BatteryLook::Off;
+        inner.running_saving = 100;
     }
 }
 
