@@ -78,6 +78,7 @@ const ID_NEXT: usize = 12;
 const ID_FREEZE: usize = 13;
 const ID_FOLDER: usize = 20;
 const ID_LOG: usize = 21;
+const ID_DIAG: usize = 23;
 const ID_RELOAD: usize = 22;
 const ID_LID: usize = 30;
 const ID_SCREEN_UNUSED: usize = 31;
@@ -240,6 +241,30 @@ fn open(path: &std::path::Path) {
     }
 }
 
+/// Tray > Save diagnostics: writes the diagnostics file next to the log and shows it selected in
+/// Explorer, ready to attach. Logs where it went, or why it failed.
+fn save_diagnostics(shared: &Shared) {
+    let panels = match shared.panels.lock().unwrap().clone() {
+        Some(p) => p.diagnostics(),
+        None => "The panels haven't been set up yet.\n".to_string(),
+    };
+    match crate::diagnostics::save(&paths::log_dir(), &paths::log_file(), &panels) {
+        Ok(path) => {
+            info!("Saved diagnostics to {}", path.display());
+            let explorer = wide("explorer.exe");
+            let args = wide(&format!("/select,\"{}\"", path.display()));
+            // SAFETY: plain shell call; the strings live until it returns.
+            unsafe {
+                ShellExecuteW(null_mut(), null(), explorer.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
+            }
+        }
+        Err(e) => {
+            warn!("Couldn't save diagnostics: {e}");
+            show_error(&format!("White Rabbit couldn't save the diagnostics file: {e}"));
+        }
+    }
+}
+
 /// Builds the tray's right-click menu with the current check marks, shows it at the mouse and carries
 /// out the chosen item. Blocks (inside TrackPopupMenu) until the menu closes.
 fn show_menu(hwnd: HWND) {
@@ -277,6 +302,7 @@ fn show_menu(hwnd: HWND) {
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING, ID_FOLDER, "Open config folder");
         add(MF_STRING, ID_LOG, "Open log");
+        add(MF_STRING, ID_DIAG, "Save diagnostics");
         add(MF_STRING, ID_RELOAD, "Reload config");
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | if lid { MF_CHECKED } else { 0 }, ID_LID, "Turn off when lid closes");
@@ -355,6 +381,7 @@ fn command(hwnd: HWND, id: usize) {
             open(&paths::config_dir());
         }
         ID_LOG => open(&paths::log_file()),
+        ID_DIAG => save_diagnostics(shared),
         ID_RELOAD => shared.reload.store(true, Ordering::SeqCst),
         ID_LID => {
             let enabled = !shared.settings.lock().unwrap().turn_off_with_lid;
