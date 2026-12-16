@@ -347,7 +347,9 @@ because there are none.*
 
 Something not working? Right-click the tray icon > *Open log*, or run
 `WhiteRabbit.exe --diagnose` in a command prompt to see which panels the app
-finds.
+finds. If an LED panel goes dark, right-click the tray icon > *Save diagnostics*
+while it is still dark: it saves one file with the log and Windows' status for
+every Framework module, ready to attach to an issue.
 
 ## Good to know
 

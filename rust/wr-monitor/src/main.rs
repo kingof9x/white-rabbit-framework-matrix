@@ -66,6 +66,9 @@
 mod control;
 /// CPU load per logical CPU from the kernel's CPU times (no performance counters).
 mod cpu;
+
+/// Tray > Save diagnostics: one file with the panels' state, Windows' device status and the log.
+mod diagnostics;
 /// End-to-end tests that drive the main loop with fake panels and fake readings (tests only).
 #[cfg(test)]
 mod e2e_test;
