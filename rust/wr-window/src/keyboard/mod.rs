@@ -1482,7 +1482,10 @@ fn watch_saving() {
     let started = std::thread::Builder::new().name("battery-saving".into()).spawn(|| loop {
         let reply = crate::link::request(serde_json::json!({"cmd": "status"}), Duration::from_millis(1500));
         let dim = reply.and_then(|r| r.get("keyboard_dim").and_then(|d| d.as_u64())).unwrap_or(0).min(100);
-        SAVING.store(100 - dim as u8, std::sync::atomic::Ordering::Relaxed);
+        let percent = 100 - dim as u8;
+        if SAVING.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
+            wr_core::detail!("Battery saving: the monitor says keyboard and macropad at {percent}%");
+        }
         std::thread::sleep(Duration::from_secs(2));
     });
     if let Err(e) = started {

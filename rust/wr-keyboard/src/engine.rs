@@ -60,11 +60,18 @@ const CLOCK_SYNC_INTERVAL: Duration = Duration::from_secs(10);
 /// How often the macropad's battery picture is redrawn: often enough for the charging pulse to look
 /// smooth, well inside the firmware's 3 second host mode fallback, and only 3 small messages a frame.
 const BATTERY_INTERVAL: Duration = Duration::from_millis(100);
-/// How often the battery itself is asked for its charge.
+/// How often the battery itself is asked for its charge while charging (the picture follows the
+/// charge closely then). Unplugged the charge falls slowly, so it is asked every 30 seconds. Either
+/// way it is only Windows' own stored figure (GetSystemPowerStatus), which doesn't wake the battery.
 const BATTERY_READ_INTERVAL: Duration = Duration::from_secs(5);
+const BATTERY_READ_INTERVAL_UNPLUGGED: Duration = Duration::from_secs(30);
+/// Unchanged battery pictures are not sent again, except this often, so the macropad doesn't fall
+/// back to its own effect (its host mode gives up after 3 seconds without a frame).
+const BATTERY_KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 /// A request to the engine thread, sent with [`EngineHandle::send`]. Commands for a device that is
 /// not connected are quietly ignored. Failures show up in [`Status::message`].
+#[derive(Debug)]
 pub enum Command {
     /// Built-in effect settings for one device. `save` = write to EEPROM.
     SetState {
@@ -276,6 +283,8 @@ struct Open {
     /// Battery saving has dimmed it (its gains on the device are lower than `led_cal`, which stays
     /// the user's own).
     dimmed: bool,
+    /// The lighting state last written to the detailed log (only changes are logged).
+    logged_state: Option<String>,
 }
 
 /// What [`start`] returns: the way in (commands) and the way out (status). Dropping it shuts the
@@ -401,6 +410,8 @@ struct Engine {
     charge_read: Option<Instant>,
     /// When the last battery frame was sent.
     battery_frame: Instant,
+    /// The battery picture last sent to the macropad, and when (unchanged pictures aren't resent).
+    battery_sent: (Vec<[u8; 3]>, Instant),
     /// The charge last written to the log (only changes are logged).
     charge_logged: Option<Option<Charge>>,
     /// Battery saving's brightness, in percent of the user's own (100 = as set, 0 = off).
@@ -484,6 +495,22 @@ fn update_dim_note(text: &str, kind: DeviceKind, entry: Option<(proto::LedCal, p
     out
 }
 
+/// A command for the detailed log, with the long lists (painted keys, key maps) shortened.
+fn describe_command(c: &Command) -> String {
+    match c {
+        Command::SetPaint { kind, leds, mode, save } => {
+            let painted = leds.iter().filter(|l| l.is_some()).count();
+            format!("SetPaint {{ kind: {kind:?}, painted keys: {painted}, mode: {mode:?}, save: {save} }}")
+        }
+        Command::SetKeys { .. } => "SetKeys (key map)".into(),
+        other => {
+            let mut text = format!("{other:?}");
+            text.truncate(400);
+            text
+        }
+    }
+}
+
 /// The key of a device in `Engine::open`.
 fn key(kind: DeviceKind) -> u8 {
     match kind {
@@ -531,6 +558,7 @@ impl Engine {
             charge: None,
             charge_read: None,
             battery_frame: Instant::now(),
+            battery_sent: (Vec::new(), Instant::now()),
             charge_logged: None,
             combos_retry: (Instant::now(), 0),
             saving: 100,
@@ -562,7 +590,10 @@ impl Engine {
                         self.sync_paint();
                         return;
                     }
-                    Ok(c) => self.handle(c),
+                    Ok(c) => {
+                        wr_core::detail!("Keyboard engine: {}", describe_command(&c));
+                        self.handle(c)
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -978,6 +1009,7 @@ impl Engine {
                             saved_paint,
                             val: 255,
                             dimmed,
+                            logged_state: None,
                         },
                     );
                     added = true;
@@ -1062,6 +1094,13 @@ impl Engine {
             match res {
                 Ok((info, (state, streaming))) => {
                     let o = self.open.get_mut(&key(kind)).unwrap();
+                    if wr_core::log::detailed() {
+                        let seen = format!("{state:?}, PC streaming {streaming}");
+                        if o.logged_state.as_deref() != Some(seen.as_str()) {
+                            wr_core::detail!("{} reports {seen}", kind.name());
+                            o.logged_state = Some(seen);
+                        }
+                    }
                     o.info = info.clone();
                     o.val = state.val;
                     updates.push((
@@ -1289,13 +1328,20 @@ impl Engine {
         for kind in kinds {
             let saving = self.saving;
             let o = self.open.get_mut(&key(kind)).unwrap();
-            let Some(own) = o.led_cal else { continue };
+            let Some(own) = o.led_cal else {
+                wr_core::detail!(
+                    "Battery saving: {} has no LED calibration (older firmware), so it can't be dimmed",
+                    kind.name()
+                );
+                continue;
+            };
             let cal = match saving_cal(own, saving) {
                 Some(cal) => cal,
                 None if o.dimmed => own,
                 None => continue,
             };
             o.dimmed = saving < 100;
+            wr_core::detail!("Battery saving: {} at {saving}%: own {own:?}, sending {cal:?}", kind.name());
             match o.dev.transact(&proto::set_led_cal(&cal, false)) {
                 Ok(_) => {
                     if !self.demo {
@@ -1341,6 +1387,7 @@ impl Engine {
             (self.repaint)();
         } else {
             self.charge_read = None;
+            self.battery_sent.0.clear();
             self.render_battery();
         }
     }
@@ -1352,7 +1399,13 @@ impl Engine {
         let t = self.t0_clock.elapsed().as_secs_f32();
         if self.demo {
             self.charge = Some(battery::demo(t));
-        } else if self.charge_read.is_none_or(|r| r.elapsed() >= BATTERY_READ_INTERVAL) {
+        } else if self.charge_read.is_none_or(|r| {
+            let every = match self.charge {
+                Some(c) if !c.charging => BATTERY_READ_INTERVAL_UNPLUGGED,
+                _ => BATTERY_READ_INTERVAL,
+            };
+            r.elapsed() >= every
+        }) {
             self.charge = battery::read();
             self.charge_read = Some(Instant::now());
             // Log the first reading and every change of 5% or more, or of charging / no battery.
@@ -1385,9 +1438,14 @@ impl Engine {
         } else {
             battery::at_brightness(&colors, self.battery_bright, o.val, o.led_cal.map(|c| c.gains))
         };
-        if let Err(e) = o.dev.transact_many(&proto::encode_frame(&sent)) {
-            self.fail(DeviceKind::Macropad, e);
-            return;
+        // Only a changed picture goes over USB (a steady picture is sent once a second to keep the
+        // macropad in host mode): no traffic ten times a second for a picture that doesn't move.
+        if sent != self.battery_sent.0 || self.battery_sent.1.elapsed() >= BATTERY_KEEP_ALIVE {
+            if let Err(e) = o.dev.transact_many(&proto::encode_frame(&sent)) {
+                self.fail(DeviceKind::Macropad, e);
+                return;
+            }
+            self.battery_sent = (sent, Instant::now());
         }
         let mut st = self.status.lock().unwrap();
         st.battery_colors = colors;
