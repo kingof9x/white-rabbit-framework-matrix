@@ -422,14 +422,28 @@ struct Engine {
 }
 
 /// The calibration that shows a device at `percent` of its own (`own`) brightness, or None at 100.
+///
+/// The LED driver's current goes down first, as far as the device's own default current: that
+/// dims every LED evenly and keeps the colours exactly, however dim the look is. Only what is left
+/// comes off the colour gains. Gains alone (the first try) turned Callum's keyboard red: his look is
+/// orange at brightness 19 with the current at 255, and taking a share off such small numbers
+/// leaves the red and loses the green, painted keys included. Below the default current the chip
+/// drives the LED groups unevenly (see `cal_to_device` in the window), so it never goes below that.
 /// Gains below 1 would mean "full" to the firmware, so 1 is the lowest; "off" (0) also turns the
-/// driver current right down, which leaves the LEDs dark.
+/// current right down, which leaves the LEDs dark.
 fn saving_cal(own: proto::LedCal, percent: u8) -> Option<proto::LedCal> {
     if percent >= 100 {
         return None;
     }
-    let gains = own.gains.map(|g| ((g as u32 * percent as u32 / 100) as u8).max(1));
-    let current = if percent == 0 { 1 } else { own.current };
+    if percent == 0 {
+        return Some(proto::LedCal { current: 1, gains: [1, 1, 1], ..own });
+    }
+    let want = own.current as f32 * percent as f32 / 100.0;
+    let floor = if own.default_current == 0 { own.current } else { own.current.min(own.default_current) };
+    let current = (want.round() as u8).max(floor).max(1);
+    // The current alone reaches it (to the nearest step): the gains stay as they are
+    let rest = if current as f32 <= want.round() { 1.0 } else { want / current as f32 };
+    let gains = own.gains.map(|g| ((g as f32 * rest).round() as u8).max(1));
     Some(proto::LedCal { current, gains, ..own })
 }
 
@@ -1319,7 +1333,7 @@ impl Engine {
     }
 
     /// Battery saving: dims every open device to `self.saving` percent of its own brightness (0 =
-    /// off), or at 100 gives each its own calibration back. It lowers the LED colour gains, which the
+    /// off), or at 100 gives each its own calibration back. It lowers the LED current, then the colour gains (see `saving_cal`), which the
     /// firmware applies last to every LED (effects, painted keys and the PC's frames alike), so the
     /// look and the painting are never changed. Nothing is saved on the devices. A device on firmware
     /// without LED calibration is left as it is.
@@ -1676,13 +1690,21 @@ mod tests {
     }
 
     #[test]
-    fn battery_saving_scales_the_gains_only() {
+    fn battery_saving_lowers_the_current_first() {
         let own = proto::LedCal { current: 0x80, gains: [255, 200, 100], default_current: 0x80 };
         assert_eq!(saving_cal(own, 100), None);
-        assert_eq!(saving_cal(own, 50).unwrap().gains, [127, 100, 50]);
+        // Already at its default current: only the gains can go down
+        assert_eq!(saving_cal(own, 50).unwrap().gains, [128, 100, 50]);
         assert_eq!(saving_cal(own, 50).unwrap().current, 0x80);
         let off = saving_cal(own, 0).unwrap();
         assert_eq!((off.gains, off.current), ([1, 1, 1], 1));
+        // Callum's keyboard: current 255 over a default of 104. Half is the current alone, so the
+        // colours stay exactly as they are.
+        let kb = proto::LedCal { current: 255, gains: [255, 255, 255], default_current: 104 };
+        assert_eq!(saving_cal(kb, 50).map(|c| (c.current, c.gains)), Some((128, [255, 255, 255])));
+        assert_eq!(saving_cal(kb, 90).map(|c| (c.current, c.gains)), Some((230, [255, 255, 255])));
+        // 10%: the current stops at 104 and the gains take the rest (25.5 / 104 of full)
+        assert_eq!(saving_cal(kb, 10).map(|c| (c.current, c.gains)), Some((104, [63, 63, 63])));
         let mut h = start(|| {}, true);
         wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
         let state = proto::LightState { val: 200, ..Default::default() };
