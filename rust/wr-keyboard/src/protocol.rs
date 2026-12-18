@@ -110,6 +110,28 @@ pub enum ValueId {
     Shortcuts = 0x0F,
 }
 
+/// A value id's name, for the detailed log.
+pub fn value_name(id: u8) -> &'static str {
+    match id {
+        0x01 => "INFO",
+        0x02 => "STATE",
+        0x03 => "HOTKEY_LOCK",
+        0x04 => "LED_INFO",
+        0x05 => "FRAME",
+        0x06 => "HOST_MODE",
+        0x07 => "KEY_EVENTS",
+        0x08 => "LAYER",
+        0x09 => "SPAN",
+        0x0A => "CLOCK",
+        0x0B => "PAINT",
+        0x0C => "PAINT_CTRL",
+        0x0D => "COMBOS",
+        0x0E => "LED_CAL",
+        0x0F => "SHORTCUTS",
+        _ => "?",
+    }
+}
+
 /// Painted keys: what PAINT_CTRL can do.
 /// The number is the single payload byte of a PAINT_CTRL set message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

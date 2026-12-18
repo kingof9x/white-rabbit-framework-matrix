@@ -27,8 +27,9 @@ import { KbKeysPage } from "keyboard/keys.slint";
 import { KbMacropadPage } from "keyboard/macropad.slint";
 import { KbSetupPage } from "keyboard/setup.slint";
 import { Hardware, HwRow } from "pages/hardware.slint";
+import { PowerPage, PowerView } from "pages/power.slint";
 
-export { Hardware, HwRow, Kb, DeviceRow, Legend, EffectItem, EffectGroup, AudioLookItem, Theme, App, PanelRow, EditorPage, AppRow, PanelEdit, Field, MusicPage, StartupPage, EffectsPage, GamesPage, MathPage, DrawPage, FirmwarePage, UpdatesPage, ShortcutsPage, ShortcutRow, AboutPage, Credit }
+export { PowerPage, Hardware, HwRow, Kb, DeviceRow, Legend, EffectItem, EffectGroup, AudioLookItem, Theme, App, PanelRow, EditorPage, AppRow, PanelEdit, Field, MusicPage, StartupPage, EffectsPage, GamesPage, MathPage, DrawPage, FirmwarePage, UpdatesPage, ShortcutsPage, ShortcutRow, AboutPage, Credit }
 
 component NavItem inherits Rectangle {
     in property <image> icon;
@@ -138,7 +139,7 @@ export component AppWindow inherits Window {
     }
     // Firmware, Keyboard shortcuts, About and the keyboard setup open from Settings
     function nav-key(p: string) -> string {
-        return p == "firmware" || p == "shortcuts" || p == "about" || p == "kbsetup" ? "settings" : p;
+        return p == "firmware" || p == "shortcuts" || p == "about" || p == "kbsetup" || p == "power" ? "settings" : p;
     }
     function title-of(p: string) -> string {
         return p == "home" ? "Home" : p == "settings" ? "Settings" : p == "monitor" ? "System monitor"
@@ -146,7 +147,7 @@ export component AppWindow inherits Window {
             : p == "effects" ? "Plug animation" : p == "messages" ? "Display messages" : p == "transitions" ? "App transition effects" : p == "startup" ? "Startup animation" : p == "firmware" ? "Firmware"
             : p == "shortcuts" ? "Keyboard shortcuts" : p == "about" ? "About White Rabbit"
             : p == "lighting" ? "Lighting" : p == "kbaudio" ? "Audio show" : p == "keys" ? "Key mapping" : p == "macropad" ? "Macropad"
-            : p == "kbsetup" ? "Keyboard & macropad" : "";
+            : p == "kbsetup" ? "Keyboard & macropad" : p == "power" ? "Battery saving" : "";
     }
     // Pages that fill the window themselves, instead of scrolling
     function full-page(p: string) -> bool {
@@ -293,6 +294,7 @@ export component AppWindow inherits Window {
                     if App.page == "settings": SettingsPage { }
                     if App.page == "firmware": FirmwareView { }
                     if App.page == "shortcuts": ShortcutsView { }
+                    if App.page == "power": PowerView { }
                     if App.page == "about": AboutView { }
                     if App.page == "startup": StartupView { }
                     if App.page == "effects": EffectsView { }

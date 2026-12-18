@@ -29,6 +29,8 @@ pub struct Settings {
     pub shortcuts_off: Vec<char>,
     /// The old-TV effect when the panels turn off and back on.
     pub tv_effect: bool,
+    /// The Battery saving page (`"battery_saving"` in the file); see [`crate::saving`].
+    pub saving: crate::saving::Saving,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             turn_off_when_screen_unused: true,
             shortcuts_off: vec![],
             tv_effect: true,
+            saving: crate::saving::Saving::default(),
         }
     }
 }
@@ -87,6 +90,9 @@ impl Settings {
         if let Some(v) = map.get("tv_effect") {
             s.tv_effect = truthy(v);
         }
+        if let Some(v) = map.get(crate::saving::KEY) {
+            s.saving = crate::saving::Saving::from_value(v);
+        }
         if let Some(Value::Object(sc)) = map.get("shortcuts") {
             // The file stores `"shortcuts": {"m": false, ...}` (true = on). A letter is off only when
             // its key is present and false-ish; a missing letter stays on.
@@ -114,7 +120,7 @@ impl Settings {
 ///
 /// So `0`, `""`, `[]`, `{}` and `null` are false, as in Python, and the file stays compatible with
 /// values the Python version wrote.
-fn truthy(v: &Value) -> bool {
+pub(crate) fn truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
