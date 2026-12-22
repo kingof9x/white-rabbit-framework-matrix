@@ -491,6 +491,6 @@ Thanks to everyone who worked on those.
 ## Project status
 
 **Status:** Active  
-**Waiting on:** Callum: testing 1.6 on the laptop (keyboard merge, Top row, new monitor halves, Home audio reactivity)  
+**Waiting on:** Developer: testing 1.6 on the laptop (keyboard merge, Top row, new monitor halves, Home audio reactivity)  
 **Notes:** One tray app for the Framework 16's LED Matrix panels and RGB keyboard and macropad, all in Rust (about 6 MB in memory, down from 66 MB in Python). Not code-signed yet.  
-**Last updated:** 2026-11-25
+**Last updated:** 2026-12-22
