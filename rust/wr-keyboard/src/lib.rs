@@ -24,6 +24,7 @@ pub mod keycodes;
 mod keymap_data;
 pub mod keys;
 pub mod layout;
+pub mod lightshow;
 pub mod protocol;
 
 // Talking to the devices, the pretend devices for --demo, the lighting engine and the keyboard picture

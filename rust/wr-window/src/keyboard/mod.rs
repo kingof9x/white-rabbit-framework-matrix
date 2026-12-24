@@ -50,6 +50,7 @@ use wr_keyboard::deck::{self, Choice, Dev, KbType, Look, PlacedKey, Preview, Sce
 use wr_keyboard::effects::LinkedEffect;
 use wr_keyboard::engine::{self, Command, EngineHandle, Slot, Status};
 use wr_keyboard::keys::{self, SideModule, KEYBOARD_OUTLINE, MODULE_GRID};
+use wr_keyboard::lightshow::{IdleShow, LightShow, PressLook};
 use wr_keyboard::protocol::{DeviceKind, LightState, Paint, PaintMode, EFFECT_NAMES};
 use wr_keyboard::settings::{self, Saved};
 use wr_keyboard::{audio_src, render};
@@ -522,7 +523,7 @@ impl State {
         });
     }
 
-    /// Pauses (on) or resumes the audio show and the macropad's battery picture for the Lighting
+    /// Pauses (on) or resumes the audio show and the macropad's battery picture and light show for the Lighting
     /// page (Callum's choice 2026-12-01: see edits live there; both come back on leaving the page).
     fn set_lighting_pause(&mut self, on: bool) {
         if self.lighting_pause == on {
@@ -534,10 +535,12 @@ impl State {
                 self.engine.send(Command::SetAudio(None));
             }
             self.engine.send(Command::SetBattery(BatteryLook::Off));
+            self.engine.send(Command::SetLights(LightShow::default()));
             // Show what the page shows, now that nothing else is drawing.
             self.send_current(false);
         } else {
             self.engine.send(Command::SetBattery(self.s.pad_battery));
+            self.engine.send(Command::SetLights(self.s.pad_lights));
             if self.audio_on {
                 self.engine.send(Command::SetAudio(Some(self.audio_settings())));
             }
@@ -710,6 +713,7 @@ fn push_all(app: &AppWindow, st: &State) {
     g.set_module_left(s.setup.module_left);
     g.set_pad_battery(BatteryLook::ALL.iter().position(|l| *l == s.pad_battery).unwrap_or(0) as i32);
     g.set_pad_battery_bright(s.pad_battery_bright as i32);
+    push_pad_lights(app, s);
     let look = st.edit_look();
     g.set_show_effect(settings::choice_str(look.choice).into());
     g.set_show_hue(look.hue as i32);
@@ -1124,8 +1128,8 @@ fn tick(app: &AppWindow, st: &mut State) {
         "Live: the PC is drawing on your devices.".into()
     } else if !st.notice.is_empty() {
         st.notice.clone().into()
-    } else if st.lighting_pause && (st.audio_on || st.s.pad_battery != BatteryLook::Off) {
-        "Live: the audio show and battery picture are paused while this page is open, so your changes show on the devices.".into()
+    } else if st.lighting_pause && (st.audio_on || st.s.pad_battery != BatteryLook::Off || st.s.pad_lights.is_on()) {
+        "Live: the audio show, battery picture and light show are paused while this page is open, so your changes show on the devices.".into()
     } else {
         "Live: changes show on the devices as you make them. Save as default keeps them after a restart.".into()
     });
@@ -1302,6 +1306,39 @@ fn push_audio_colors(app: &AppWindow, st: &State) {
     g.set_audio_full(color(qmk_hsv(h, 255, 255)));
     g.set_audio_picked(color(qmk_hsv(h, s, 255)));
     g.set_audio_hex(hex(qmk_hsv(h, s, 255)));
+}
+
+/// The light show choices into the Macropad page; the color picker shows the chosen circle's color.
+fn push_pad_lights(app: &AppWindow, s: &Saved) {
+    let g = app.global::<App>();
+    let l = &s.pad_lights;
+    g.set_pad_show_idle(IdleShow::ALL.iter().position(|x| *x == l.idle).unwrap_or(0) as i32);
+    g.set_pad_show_press(PressLook::ALL.iter().position(|x| *x == l.press).unwrap_or(0) as i32);
+    g.set_pad_show_wipe(l.wipe);
+    g.set_pad_show_count(l.count.clamp(1, 3) as i32);
+    let swatches: Vec<Color> = l.colors.iter().map(|&(h, sat)| color(qmk_hsv(h as i32, sat as i32, 255))).collect();
+    g.set_pad_show_swatches(ModelRc::new(VecModel::from(swatches)));
+    let slot = g.get_pad_show_slot().clamp(0, 2) as usize;
+    let (h, sat) = (l.colors[slot].0 as i32, l.colors[slot].1 as i32);
+    g.set_pad_show_hue(h);
+    g.set_pad_show_sat(sat);
+    g.set_pad_show_full(color(qmk_hsv(h, 255, 255)));
+    g.set_pad_show_picked(color(qmk_hsv(h, sat, 255)));
+    g.set_pad_show_hex(hex(qmk_hsv(h, sat, 255)));
+}
+
+/// After a light show change: the battery picture off if the show is on (one picture at a time), the
+/// show to the engine (unless the Lighting page has paused it) and the page brought up to date.
+fn lights_changed(app: &AppWindow, st: &mut State) {
+    if st.s.pad_lights.is_on() && st.s.pad_battery != BatteryLook::Off {
+        st.s.pad_battery = BatteryLook::Off;
+        st.engine.send(Command::SetBattery(BatteryLook::Off));
+        app.global::<App>().set_pad_battery(0);
+    }
+    if !st.lighting_pause {
+        st.engine.send(Command::SetLights(st.s.pad_lights));
+    }
+    push_pad_lights(app, &st.s);
 }
 
 /// The microphone list and the chosen one, into the Audio page.
@@ -1554,6 +1591,7 @@ pub fn wire(app: &AppWindow) {
         // The battery charge on the macropad, if chosen (the background part showed it until now)
         st.engine.send(Command::SetBatteryBrightness(st.s.pad_battery_bright));
         st.engine.send(Command::SetBattery(st.s.pad_battery));
+        st.engine.send(Command::SetLights(st.s.pad_lights));
         // The background part had the audio show running: carry it on in the window seamlessly.
         if audio_was_on {
             st.set_audio(true);
@@ -1710,8 +1748,49 @@ pub fn wire(app: &AppWindow) {
     // Macropad page, "Battery charge": Off, Fill up, Bar graph or Battery shape. Saved with the settings.
     on!(on_pad_battery_chosen, |app, st, which: i32| {
         st.s.pad_battery = BatteryLook::ALL.get(which as usize).copied().unwrap_or_default();
+        // Only one picture on the macropad at a time: the battery turns the light show off (its colors
+        // are kept for next time)
+        if st.s.pad_battery != BatteryLook::Off && st.s.pad_lights.is_on() {
+            st.s.pad_lights.idle = IdleShow::Off;
+            st.s.pad_lights.press = PressLook::Off;
+            st.engine.send(Command::SetLights(st.s.pad_lights));
+            push_pad_lights(&app, &st.s);
+        }
         st.engine.send(Command::SetBattery(st.s.pad_battery));
         app.global::<App>().set_pad_battery(which);
+    });
+    // Macropad page, "Light shows": the idle show and the key-press effect. Turning either on turns the
+    // battery picture off. Saved with the settings.
+    on!(on_pad_show_idle_chosen, |app, st, which: i32| {
+        st.s.pad_lights.idle = IdleShow::ALL.get(which as usize).copied().unwrap_or_default();
+        lights_changed(&app, st);
+    });
+    on!(on_pad_show_press_chosen, |app, st, which: i32| {
+        st.s.pad_lights.press = PressLook::ALL.get(which as usize).copied().unwrap_or_default();
+        lights_changed(&app, st);
+    });
+    on!(on_pad_show_wipe_toggled, |app, st, on: bool| {
+        st.s.pad_lights.wipe = on;
+        lights_changed(&app, st);
+    });
+    // One color, or a cycle of two or three (each press takes the next)
+    on!(on_pad_show_count_chosen, |app, st, n: i32| {
+        st.s.pad_lights.count = n.clamp(1, 3) as u8;
+        let g = app.global::<App>();
+        g.set_pad_show_slot(g.get_pad_show_slot().min(n.clamp(1, 3) - 1));
+        lights_changed(&app, st);
+    });
+    // A color circle clicked: the color picker edits that one now
+    on!(on_pad_show_slot_chosen, |app, st, slot: i32| {
+        app.global::<App>().set_pad_show_slot(slot.clamp(0, 2));
+        push_pad_lights(&app, &st.s);
+    });
+    on!(on_pad_show_color_changed, |app, st| {
+        let g = app.global::<App>();
+        let slot = g.get_pad_show_slot().clamp(0, 2) as usize;
+        st.s.pad_lights.colors[slot] =
+            (g.get_pad_show_hue().clamp(0, 255) as u8, g.get_pad_show_sat().clamp(0, 255) as u8);
+        lights_changed(&app, st);
     });
     // The battery picture's own brightness slider; saved with the settings.
     on!(on_pad_battery_bright_changed, |app, st| {

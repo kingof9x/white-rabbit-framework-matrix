@@ -24,6 +24,7 @@ use wr_keyboard::deck::Choice;
 use wr_keyboard::effects::EffectParams;
 use wr_keyboard::engine::{self, AudioSettings, Command, EngineHandle};
 use wr_keyboard::layout::MacropadSide;
+use wr_keyboard::lightshow::LightShow;
 use wr_keyboard::settings::{self, Saved};
 
 /// What the keyboard needs from the PC.
@@ -79,6 +80,8 @@ struct Inner {
     running_battery: BatteryLook,
     /// The battery brightness the engine was last given.
     running_bright: u8,
+    /// The macropad light show the engine was last given.
+    running_lights: LightShow,
 }
 
 /// The keyboard part of the monitor. Made once in `app::run`, shared as `Arc` (see `job`).
@@ -122,6 +125,7 @@ impl KeyboardJob {
                 running: Want::Nothing,
                 running_battery: BatteryLook::Off,
                 running_bright: 0,
+                running_lights: LightShow::default(),
             }),
             file,
             demo,
@@ -189,19 +193,26 @@ impl KeyboardJob {
         // The battery on the macropad (Macropad page) runs beside whatever the keyboard shows.
         let battery = if held { BatteryLook::Off } else { inner.settings.pad_battery };
         let bright = inner.settings.pad_battery_bright;
-        if want == inner.running && battery == inner.running_battery && bright == inner.running_bright {
+        // So does the macropad's light show (also Macropad page), so it plays with the window closed.
+        let lights = if held { LightShow::default() } else { inner.settings.pad_lights };
+        if want == inner.running
+            && battery == inner.running_battery
+            && bright == inner.running_bright
+            && lights == inner.running_lights
+        {
             return;
         }
         info!(
-            "Keyboard: {}, macropad battery {}",
+            "Keyboard: {}, macropad battery {}, light show {}",
             match &want {
                 Want::Nothing => "the devices run their own effects".to_string(),
                 Want::Drawn(p, _) => format!("drawing {:?}", p.effect),
                 Want::Audio(a) => format!("audio show {:?}", a.look),
             },
-            battery.key()
+            battery.key(),
+            if lights.is_on() { "on" } else { "off" }
         );
-        if want == Want::Nothing && battery == BatteryLook::Off {
+        if want == Want::Nothing && battery == BatteryLook::Off && !lights.is_on() {
             // Dropping the engine hands the lights back to the devices' saved effects
             inner.engine = None;
         } else {
@@ -227,10 +238,14 @@ impl KeyboardJob {
             if fresh || battery != inner.running_battery {
                 engine.send(Command::SetBattery(battery));
             }
+            if fresh || lights != inner.running_lights {
+                engine.send(Command::SetLights(lights));
+            }
         }
         inner.running = want;
         inner.running_battery = battery;
         inner.running_bright = bright;
+        inner.running_lights = lights;
     }
 
     /// The window's "keyboard" command:
@@ -292,6 +307,7 @@ impl KeyboardJob {
         inner.engine = None;
         inner.running = Want::Nothing;
         inner.running_battery = BatteryLook::Off;
+        inner.running_lights = LightShow::default();
     }
 }
 
@@ -413,6 +429,22 @@ mod tests {
         ask(&job, json!({"cmd": "keyboard"}));
         assert_eq!(job.apps()[0], "C:\\Windows\\notepad.exe");
         assert_eq!(reloads.load(Ordering::SeqCst), 1);
+    }
+
+    /// The macropad's light show plays with the window closed (Callum plays Resolume that way), and
+    /// stops while the window holds the keyboard.
+    #[test]
+    fn the_light_show_runs_with_the_window_closed() {
+        use wr_keyboard::lightshow::{IdleShow, LightShow};
+        let lights = LightShow { idle: IdleShow::Rainbow, ..Default::default() };
+        let s = Saved { pad_lights: lights, ..Default::default() };
+        let (job, _, _) = job("lights", Some(&settings::to_text(&s)));
+        job.apply(&mut job.lock());
+        assert!(job.lock().engine.is_some());
+        assert_eq!(job.lock().running_lights, lights);
+        ask(&job, json!({"cmd": "keyboard", "hold": true, "pid": 42}));
+        assert!(job.lock().engine.is_none());
+        assert!(!job.lock().running_lights.is_on());
     }
 
     /// The battery on the macropad needs the engine on its own, and stops while the window holds the
