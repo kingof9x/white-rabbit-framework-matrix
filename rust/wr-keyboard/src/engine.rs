@@ -60,11 +60,18 @@ const CLOCK_SYNC_INTERVAL: Duration = Duration::from_secs(10);
 /// How often the macropad's battery picture is redrawn: often enough for the charging pulse to look
 /// smooth, well inside the firmware's 3 second host mode fallback, and only 3 small messages a frame.
 const BATTERY_INTERVAL: Duration = Duration::from_millis(100);
-/// How often the battery itself is asked for its charge.
+/// How often the battery itself is asked for its charge while charging (the picture follows the
+/// charge closely then). Unplugged the charge falls slowly, so it is asked every 30 seconds. Either
+/// way it is only Windows' own stored figure (GetSystemPowerStatus), which doesn't wake the battery.
 const BATTERY_READ_INTERVAL: Duration = Duration::from_secs(5);
+const BATTERY_READ_INTERVAL_UNPLUGGED: Duration = Duration::from_secs(30);
+/// Unchanged battery pictures are not sent again, except this often, so the macropad doesn't fall
+/// back to its own effect (its host mode gives up after 3 seconds without a frame).
+const BATTERY_KEEP_ALIVE: Duration = Duration::from_secs(1);
 
 /// A request to the engine thread, sent with [`EngineHandle::send`]. Commands for a device that is
 /// not connected are quietly ignored. Failures show up in [`Status::message`].
+#[derive(Debug)]
 pub enum Command {
     /// Built-in effect settings for one device. `save` = write to EEPROM.
     SetState {
@@ -120,6 +127,11 @@ pub enum Command {
     SetBattery(BatteryLook),
     /// How bright the battery picture is (1..=255), whatever the macropad's brightness and LED power.
     SetBatteryBrightness(u8),
+    /// Battery saving: show the lights at this percentage of the user's own brightness (100 = as set,
+    /// 0 = off). Done with the LED colour gains (like "LED power"), so the look, painted keys and the
+    /// PC's frames are never touched. Nothing is saved on the devices; the user's own gains come back
+    /// at 100 or when the engine stops.
+    SetSaving(u8),
     /// Look for devices now instead of waiting for the next scan.
     Rescan,
     /// Give the lights back to the devices and end the thread (see [`EngineHandle::shutdown`]).
@@ -268,6 +280,11 @@ struct Open {
     saved_paint: Option<Vec<proto::Paint>>,
     /// Its brightness (0..=255) as last read; the device dims the PC's frames by it.
     val: u8,
+    /// Battery saving has dimmed it (its gains on the device are lower than `led_cal`, which stays
+    /// the user's own).
+    dimmed: bool,
+    /// The lighting state last written to the detailed log (only changes are logged).
+    logged_state: Option<String>,
 }
 
 /// What [`start`] returns: the way in (commands) and the way out (status). Dropping it shuts the
@@ -393,11 +410,119 @@ struct Engine {
     charge_read: Option<Instant>,
     /// When the last battery frame was sent.
     battery_frame: Instant,
+    /// The battery picture last sent to the macropad, and when (unchanged pictures aren't resent).
+    battery_sent: (Vec<[u8; 3]>, Instant),
     /// The charge last written to the log (only changes are logged).
     charge_logged: Option<Option<Charge>>,
+    /// Battery saving's brightness, in percent of the user's own (100 = as set, 0 = off).
+    saving: u8,
     /// Corner combos: when the last retry was, and how many were made, for a macropad whose first
     /// read failed (so the Macropad page's switch doesn't stay greyed out for good).
     combos_retry: (Instant, u8),
+}
+
+/// The calibration that shows a device at `percent` of its own (`own`) brightness, or None at 100.
+///
+/// The LED driver's current goes down first, as far as the device's own default current: that
+/// dims every LED evenly and keeps the colours exactly, however dim the look is. Only what is left
+/// comes off the colour gains. Gains alone (the first try) turned Callum's keyboard red: his look is
+/// orange at brightness 19 with the current at 255, and taking a share off such small numbers
+/// leaves the red and loses the green, painted keys included. Below the default current the chip
+/// drives the LED groups unevenly (see `cal_to_device` in the window), so it never goes below that.
+/// Gains below 1 would mean "full" to the firmware, so 1 is the lowest; "off" (0) also turns the
+/// current right down, which leaves the LEDs dark.
+fn saving_cal(own: proto::LedCal, percent: u8) -> Option<proto::LedCal> {
+    if percent >= 100 {
+        return None;
+    }
+    if percent == 0 {
+        return Some(proto::LedCal { current: 1, gains: [1, 1, 1], ..own });
+    }
+    let want = own.current as f32 * percent as f32 / 100.0;
+    let floor = if own.default_current == 0 { own.current } else { own.current.min(own.default_current) };
+    let current = (want.round() as u8).max(floor).max(1);
+    // The current alone reaches it (to the nearest step): the gains stay as they are
+    let rest = if current as f32 <= want.round() { 1.0 } else { want / current as f32 };
+    let gains = own.gains.map(|g| ((g as f32 * rest).round() as u8).max(1));
+    Some(proto::LedCal { current, gains, ..own })
+}
+
+/// Battery saving's note of what it sent: `keyboard-dim.txt` in White Rabbit's settings folder, one
+/// line per dimmed device: "<kind> <own current> <own r g b> <sent current> <sent r g b>".
+///
+/// The dimmed gains live only in the device's memory, so a device that is opened again while dimmed
+/// (Windows woke its USB after the lock screen, or the window took over from the tray) reads back
+/// the dimmed values. Without this note they would be taken for the user's own brightness and
+/// "restored" later, leaving the lights dark or dim for good. Both programs (tray and window) use it.
+fn dim_file() -> Option<std::path::PathBuf> {
+    crate::settings::config_dir().map(|d| d.join("WhiteRabbit").join("keyboard-dim.txt"))
+}
+
+fn kind_word(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Keyboard => "keyboard",
+        DeviceKind::Macropad => "macropad",
+    }
+}
+
+/// Parses the note's lines into (kind word, own, sent); bad lines are skipped.
+fn parse_dim_note(text: &str) -> Vec<(String, [u8; 4], [u8; 4])> {
+    text.lines()
+        .filter_map(|line| {
+            let mut w = line.split_whitespace();
+            let kind = w.next()?.to_string();
+            let n: Vec<u8> = w.map(|x| x.parse().ok()).collect::<Option<Vec<u8>>>()?;
+            (n.len() == 8).then(|| (kind, [n[0], n[1], n[2], n[3]], [n[4], n[5], n[6], n[7]]))
+        })
+        .collect()
+}
+
+fn cal_words(c: &proto::LedCal) -> [u8; 4] {
+    [c.current, c.gains[0], c.gains[1], c.gains[2]]
+}
+
+/// What the note says `kind`'s own calibration is, if `read` (just read from the device) is exactly
+/// what Battery saving sent it.
+fn own_from_note(text: &str, kind: DeviceKind, read: proto::LedCal) -> Option<proto::LedCal> {
+    parse_dim_note(text)
+        .into_iter()
+        .find(|(k, _, sent)| k == kind_word(kind) && *sent == cal_words(&read))
+        .map(|(_, own, _)| proto::LedCal { current: own[0], gains: [own[1], own[2], own[3]], ..read })
+}
+
+/// The note with `kind`'s line replaced by (own, sent), or removed when None.
+fn update_dim_note(text: &str, kind: DeviceKind, entry: Option<(proto::LedCal, proto::LedCal)>) -> String {
+    let mut out = String::new();
+    for (k, own, sent) in parse_dim_note(text) {
+        if k != kind_word(kind) {
+            out += &format!(
+                "{k} {} {} {} {} {} {} {} {}\n",
+                own[0], own[1], own[2], own[3], sent[0], sent[1], sent[2], sent[3]
+            );
+        }
+    }
+    if let Some((own, sent)) = entry {
+        let (o, s) = (cal_words(&own), cal_words(&sent));
+        out +=
+            &format!("{} {} {} {} {} {} {} {} {}\n", kind_word(kind), o[0], o[1], o[2], o[3], s[0], s[1], s[2], s[3]);
+    }
+    out
+}
+
+/// A command for the detailed log, with the long lists (painted keys, key maps) shortened.
+fn describe_command(c: &Command) -> String {
+    match c {
+        Command::SetPaint { kind, leds, mode, save } => {
+            let painted = leds.iter().filter(|l| l.is_some()).count();
+            format!("SetPaint {{ kind: {kind:?}, painted keys: {painted}, mode: {mode:?}, save: {save} }}")
+        }
+        Command::SetKeys { .. } => "SetKeys (key map)".into(),
+        other => {
+            let mut text = format!("{other:?}");
+            text.truncate(400);
+            text
+        }
+    }
 }
 
 /// The key of a device in `Engine::open`.
@@ -447,8 +572,10 @@ impl Engine {
             charge: None,
             charge_read: None,
             battery_frame: Instant::now(),
+            battery_sent: (Vec::new(), Instant::now()),
             charge_logged: None,
             combos_retry: (Instant::now(), 0),
+            saving: 100,
         }
     }
 
@@ -468,13 +595,19 @@ impl Engine {
             loop {
                 match self.rx.try_recv() {
                     Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => {
+                        // The user's own brightness back before letting go, so nothing stays dimmed.
+                        self.saving = 100;
+                        self.apply_saving();
                         self.set_battery(BatteryLook::Off);
                         self.stop_audio();
                         self.stop_linked();
                         self.sync_paint();
                         return;
                     }
-                    Ok(c) => self.handle(c),
+                    Ok(c) => {
+                        wr_core::detail!("Keyboard engine: {}", describe_command(&c));
+                        self.handle(c)
+                    }
                     Err(TryRecvError::Empty) => break,
                 }
             }
@@ -694,7 +827,14 @@ impl Engine {
             Command::SetLedCal { kind, cal, save } => {
                 if let Some(o) = self.open.get_mut(&key(kind)) {
                     match o.dev.transact(&proto::set_led_cal(&cal, save)) {
-                        Ok(_) => o.led_cal = Some(cal),
+                        Ok(_) => {
+                            o.led_cal = Some(cal);
+                            // The user's new calibration, dimmed again while Battery saving is on
+                            o.dimmed = false;
+                            if self.saving < 100 {
+                                self.apply_saving();
+                            }
+                        }
                         Err(e) => self.fail(kind, e),
                     }
                 }
@@ -722,6 +862,13 @@ impl Engine {
                 }
             }
             Command::SetBattery(look) => self.set_battery(look),
+            Command::SetSaving(percent) => {
+                let percent = percent.min(100);
+                if percent != self.saving {
+                    self.saving = percent;
+                    self.apply_saving();
+                }
+            }
             Command::SetBatteryBrightness(b) => {
                 self.battery_bright = b.max(1);
                 if self.shows_battery() {
@@ -813,7 +960,20 @@ impl Engine {
                     }
                     // These extras are optional: None when the firmware is too old or a read fails.
                     let keymap = dev.keymap().ok();
-                    let led_cal = dev.led_cal().ok().flatten();
+                    let mut led_cal = dev.led_cal().ok().flatten();
+                    // Still dimmed by Battery saving from before (see `dim_file`): its own values are in the note.
+                    let mut dimmed = false;
+                    if let (Some(read), false) = (led_cal, self.demo) {
+                        let note = dim_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+                        if let Some(own) = own_from_note(&note, kind, read) {
+                            wr_core::info!(
+                                "{} is still dimmed by Battery saving; using its own brightness",
+                                kind.name()
+                            );
+                            led_cal = Some(own);
+                            dimmed = true;
+                        }
+                    }
                     let shortcuts = if kind == DeviceKind::Keyboard { dev.shortcuts().ok().flatten() } else { None };
                     let combos_read = if kind == DeviceKind::Macropad { Some(dev.combos()) } else { None };
                     // One line per device in the log, so a diagnostics file shows which firmware it
@@ -862,6 +1022,8 @@ impl Engine {
                             shortcuts,
                             saved_paint,
                             val: 255,
+                            dimmed,
+                            logged_state: None,
                         },
                     );
                     added = true;
@@ -873,6 +1035,11 @@ impl Engine {
         self.stock = stock;
         if added {
             self.rebuild_layout();
+            // A device plugged in while Battery saving dims the others is dimmed too, and one found
+            // still dimmed from before gets its own brightness back.
+            if self.saving < 100 || self.open.values().any(|o| o.dimmed) {
+                self.apply_saving();
+            }
         }
         self.refresh();
     }
@@ -941,6 +1108,13 @@ impl Engine {
             match res {
                 Ok((info, (state, streaming))) => {
                     let o = self.open.get_mut(&key(kind)).unwrap();
+                    if wr_core::log::detailed() {
+                        let seen = format!("{state:?}, PC streaming {streaming}");
+                        if o.logged_state.as_deref() != Some(seen.as_str()) {
+                            wr_core::detail!("{} reports {seen}", kind.name());
+                            o.logged_state = Some(seen);
+                        }
+                    }
                     o.info = info.clone();
                     o.val = state.val;
                     updates.push((
@@ -1158,6 +1332,45 @@ impl Engine {
         self.battery != BatteryLook::Off && self.open.contains_key(&key(DeviceKind::Macropad))
     }
 
+    /// Battery saving: dims every open device to `self.saving` percent of its own brightness (0 =
+    /// off), or at 100 gives each its own calibration back. It lowers the LED current, then the colour gains (see `saving_cal`), which the
+    /// firmware applies last to every LED (effects, painted keys and the PC's frames alike), so the
+    /// look and the painting are never changed. Nothing is saved on the devices. A device on firmware
+    /// without LED calibration is left as it is.
+    fn apply_saving(&mut self) {
+        let kinds: Vec<DeviceKind> = self.open.values().map(|o| o.dev.kind).collect();
+        for kind in kinds {
+            let saving = self.saving;
+            let o = self.open.get_mut(&key(kind)).unwrap();
+            let Some(own) = o.led_cal else {
+                wr_core::detail!(
+                    "Battery saving: {} has no LED calibration (older firmware), so it can't be dimmed",
+                    kind.name()
+                );
+                continue;
+            };
+            let cal = match saving_cal(own, saving) {
+                Some(cal) => cal,
+                None if o.dimmed => own,
+                None => continue,
+            };
+            o.dimmed = saving < 100;
+            wr_core::detail!("Battery saving: {} at {saving}%: own {own:?}, sending {cal:?}", kind.name());
+            match o.dev.transact(&proto::set_led_cal(&cal, false)) {
+                Ok(_) => {
+                    if !self.demo {
+                        if let Some(f) = dim_file() {
+                            let note = std::fs::read_to_string(&f).unwrap_or_default();
+                            let entry = (saving < 100).then_some((own, cal));
+                            let _ = std::fs::write(&f, update_dim_note(&note, kind, entry));
+                        }
+                    }
+                }
+                Err(e) => self.fail(kind, e),
+            }
+        }
+    }
+
     /// Starts, changes or stops the battery picture on the macropad.
     ///
     /// On: the macropad goes into host mode and gets its first frame at once. Off: it goes back to
@@ -1188,6 +1401,7 @@ impl Engine {
             (self.repaint)();
         } else {
             self.charge_read = None;
+            self.battery_sent.0.clear();
             self.render_battery();
         }
     }
@@ -1199,7 +1413,13 @@ impl Engine {
         let t = self.t0_clock.elapsed().as_secs_f32();
         if self.demo {
             self.charge = Some(battery::demo(t));
-        } else if self.charge_read.is_none_or(|r| r.elapsed() >= BATTERY_READ_INTERVAL) {
+        } else if self.charge_read.is_none_or(|r| {
+            let every = match self.charge {
+                Some(c) if !c.charging => BATTERY_READ_INTERVAL_UNPLUGGED,
+                _ => BATTERY_READ_INTERVAL,
+            };
+            r.elapsed() >= every
+        }) {
             self.charge = battery::read();
             self.charge_read = Some(Instant::now());
             // Log the first reading and every change of 5% or more, or of charging / no battery.
@@ -1226,10 +1446,20 @@ impl Engine {
         let charge = self.charge.unwrap_or(Charge { percent: 0, charging: false });
         let colors = battery::render(self.battery, &o.leds, charge, t);
         // The window's picture shows the colors as drawn; the macropad gets them at the chosen brightness.
-        let sent = battery::at_brightness(&colors, self.battery_bright, o.val, o.led_cal.map(|c| c.gains));
-        if let Err(e) = o.dev.transact_many(&proto::encode_frame(&sent)) {
-            self.fail(DeviceKind::Macropad, e);
-            return;
+        // Battery saving dims it with the device's gains like everything else; "off" sends it dark.
+        let sent = if self.saving == 0 {
+            vec![[0, 0, 0]; colors.len()]
+        } else {
+            battery::at_brightness(&colors, self.battery_bright, o.val, o.led_cal.map(|c| c.gains))
+        };
+        // Only a changed picture goes over USB (a steady picture is sent once a second to keep the
+        // macropad in host mode): no traffic ten times a second for a picture that doesn't move.
+        if sent != self.battery_sent.0 || self.battery_sent.1.elapsed() >= BATTERY_KEEP_ALIVE {
+            if let Err(e) = o.dev.transact_many(&proto::encode_frame(&sent)) {
+                self.fail(DeviceKind::Macropad, e);
+                return;
+            }
+            self.battery_sent = (sent, Instant::now());
         }
         let mut st = self.status.lock().unwrap();
         st.battery_colors = colors;
@@ -1440,6 +1670,54 @@ mod tests {
         let state = proto::LightState { val: 77, ..Default::default() };
         h.send(Command::SetState { kind: DeviceKind::Keyboard, state, save: false });
         wait_for(&h, "the keyboard's new brightness", |s| keyboard(s).is_some_and(|d| d.state.val == 77));
+        h.shutdown();
+    }
+
+    /// Battery saving dims with the LED gains only: the gains go down evenly (never to 0, which the
+    /// firmware reads as full), "off" also turns the current down, and the look is never touched.
+    #[test]
+    fn a_device_found_still_dimmed_gets_its_own_brightness_back() {
+        let own = proto::LedCal { current: 0x80, gains: [255, 200, 100], default_current: 0x80 };
+        let sent = saving_cal(own, 0).unwrap();
+        let note = update_dim_note("", DeviceKind::Keyboard, Some((own, sent)));
+        let note = update_dim_note(&note, DeviceKind::Macropad, Some((own, saving_cal(own, 50).unwrap())));
+        assert_eq!(own_from_note(&note, DeviceKind::Keyboard, sent), Some(own));
+        // Not what was sent (the device restarted, or the user changed it): the device's own values.
+        assert_eq!(own_from_note(&note, DeviceKind::Keyboard, own), None);
+        let note = update_dim_note(&note, DeviceKind::Keyboard, None);
+        assert_eq!(own_from_note(&note, DeviceKind::Keyboard, sent), None);
+        assert!(own_from_note(&note, DeviceKind::Macropad, saving_cal(own, 50).unwrap()).is_some());
+    }
+
+    #[test]
+    fn battery_saving_lowers_the_current_first() {
+        let own = proto::LedCal { current: 0x80, gains: [255, 200, 100], default_current: 0x80 };
+        assert_eq!(saving_cal(own, 100), None);
+        // Already at its default current: only the gains can go down
+        assert_eq!(saving_cal(own, 50).unwrap().gains, [128, 100, 50]);
+        assert_eq!(saving_cal(own, 50).unwrap().current, 0x80);
+        let off = saving_cal(own, 0).unwrap();
+        assert_eq!((off.gains, off.current), ([1, 1, 1], 1));
+        // Callum's keyboard: current 255 over a default of 104. Half is the current alone, so the
+        // colours stay exactly as they are.
+        let kb = proto::LedCal { current: 255, gains: [255, 255, 255], default_current: 104 };
+        assert_eq!(saving_cal(kb, 50).map(|c| (c.current, c.gains)), Some((128, [255, 255, 255])));
+        assert_eq!(saving_cal(kb, 90).map(|c| (c.current, c.gains)), Some((230, [255, 255, 255])));
+        // 10%: the current stops at 104 and the gains take the rest (25.5 / 104 of full)
+        assert_eq!(saving_cal(kb, 10).map(|c| (c.current, c.gains)), Some((104, [63, 63, 63])));
+        let mut h = start(|| {}, true);
+        wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
+        let state = proto::LightState { val: 200, ..Default::default() };
+        h.send(Command::SetState { kind: DeviceKind::Keyboard, state, save: false });
+        wait_for(&h, "the keyboard at 200", |s| keyboard(s).is_some_and(|d| d.state.val == 200));
+        h.send(Command::SetSaving(0));
+        std::thread::sleep(Duration::from_millis(1200));
+        h.send(Command::SetSaving(100));
+        std::thread::sleep(Duration::from_millis(1200));
+        let st = h.status.lock().unwrap();
+        let d = keyboard(&st).unwrap();
+        assert_eq!((d.state.mode, d.state.val), (state.mode, 200), "the look is untouched");
+        drop(st);
         h.shutdown();
     }
 }

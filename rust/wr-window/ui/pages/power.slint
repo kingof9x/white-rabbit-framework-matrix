@@ -1,0 +1,147 @@
+// Battery saving, only while on battery: turn the lights off while Windows is locked or nobody uses
+// the PC, dim them, and choose how often the panels redraw and the sensors are read. Saved in settings.json;
+// the monitor (WhiteRabbit.exe) does the work.
+import { Theme } from "../theme.slint";
+import { Card, SectionTitle, Hint, Status, Slider, Switch, SyncedComboBox } from "../widgets.slint";
+
+export global PowerPage {
+    // Panels, keyboard and macropad off while Windows is locked
+    in-out property <bool> off-when-locked: true;
+    // Dim them while on battery, to this percentage of their normal brightness
+    in-out property <bool> dim-on-battery: false;
+    in-out property <float> battery-percent: 50;
+    // No keyboard, mouse or touchpad use for a while: first dim, later go dark. Positions in
+    // `idle-choices` (0 = never).
+    in-out property <int> dim-after-index: 0;
+    in-out property <int> off-after-index: 0;
+    // Panel redraws a second and sensor reading interval, as indexes into the lists below
+    in-out property <int> redraw-index: 0;
+    in-out property <int> sensors-index: 0;
+    // "On battery now" / "Plugged in", from Windows, so the dim setting is easy to check
+    in property <string> power-now;
+    in property <string> status;
+    in property <[string]> idle-choices: ["Never", "After 1 minute", "After 2 minutes", "After 5 minutes", "After 10 minutes", "After 15 minutes", "After 30 minutes"];
+    in property <[string]> redraw-choices: ["10 times a second (smooth)", "5 times a second", "2 times a second", "Once a second"];
+    in property <[string]> sensors-choices: ["Every second (normal)", "Every 2 seconds", "Every 5 seconds", "Every 10 seconds"];
+    // A setting changed: its settings.json key and new value (bools as 0/1)
+    callback changed(string, int);
+}
+
+export component PowerView inherits VerticalLayout {
+    spacing: 4px;
+    Hint {
+        text: "For the LED panels, the keyboard backlight and the macropad or numpad lights. These only work while the laptop runs on battery: when you plug in, everything goes straight back to how you set it.";
+    }
+    Rectangle { height: 8px; }
+    SectionTitle { text: "Locked or away"; }
+    Card {
+        icon: @image-url("../icons/lock_closed.svg");
+        title: "When Windows is locked";
+        help: "Everything goes dark when you lock the PC (Windows key + L). Touch a key and it lights up for 30 seconds so you can sign in.";
+        Switch {
+            checked <=> PowerPage.off-when-locked;
+            toggled(on) => { PowerPage.changed("off_when_locked", on ? 1 : 0); }
+        }
+    }
+    Card {
+        icon: @image-url("../icons/timer.svg");
+        title: "Dim when I'm away";
+        help: "No keyboard, mouse or touchpad use for a while: the lights dim to the brightness below. Anything you touch brings them back.";
+        SyncedComboBox {
+            width: 190px;
+            model: PowerPage.idle-choices;
+            index: PowerPage.dim-after-index;
+            selected => {
+                PowerPage.dim-after-index = self.current-index;
+                PowerPage.changed("dim_after_minutes", self.current-index);
+            }
+        }
+    }
+    Card {
+        icon: @image-url("../icons/timer.svg");
+        title: "Turn off when I'm away";
+        help: "Longer still: the lights go dark to really save the battery. This timer is White Rabbit's own, separate from when Windows locks.";
+        SyncedComboBox {
+            width: 190px;
+            model: PowerPage.idle-choices;
+            index: PowerPage.off-after-index;
+            selected => {
+                PowerPage.off-after-index = self.current-index;
+                PowerPage.changed("off_after_minutes", self.current-index);
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Dim"; }
+    Card {
+        icon: @image-url("../icons/battery_saver.svg");
+        title: "Dim while on battery";
+        help: "Lower brightness the whole time the laptop is unplugged.";
+        Switch {
+            checked <=> PowerPage.dim-on-battery;
+            toggled(on) => { PowerPage.changed("dim_on_battery", on ? 1 : 0); }
+        }
+    }
+    Card {
+        icon: @image-url("../icons/battery_saver.svg");
+        title: "Brightness when dimmed";
+        help: "Of the normal brightness. Used by \"Dim while on battery\" and \"Dim when I'm away\".";
+        HorizontalLayout {
+            spacing: 8px;
+            Slider {
+                width: 180px;
+                minimum: 10;
+                maximum: 90;
+                step: 5;
+                value <=> PowerPage.battery-percent;
+                released(v) => { PowerPage.changed("dim_percent", round(v)); }
+            }
+            Text {
+                width: 40px;
+                text: round(PowerPage.battery-percent) + "%";
+                color: Theme.text;
+                font-size: Theme.body;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "How often"; }
+    Card {
+        icon: @image-url("../icons/grid.svg");
+        title: "LED panels redraw";
+        help: "Fewer redraws use less power. Clocks and numbers stay right; moving pictures look less smooth. Audio looks keep their own speed.";
+        SyncedComboBox {
+            width: 230px;
+            model: PowerPage.redraw-choices;
+            index: PowerPage.redraw-index;
+            selected => {
+                PowerPage.redraw-index = self.current-index;
+                PowerPage.changed("redraw_index", self.current-index);
+            }
+        }
+    }
+    Card {
+        icon: @image-url("../icons/arrow_sync.svg");
+        title: "Read sensors";
+        help: "GPU, temperatures, fans, disks and now playing. Slower readings use less power; graphs move in bigger steps.";
+        SyncedComboBox {
+            width: 230px;
+            model: PowerPage.sensors-choices;
+            index: PowerPage.sensors-index;
+            selected => {
+                PowerPage.sensors-index = self.current-index;
+                PowerPage.changed("sensors_index", self.current-index);
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Listening"; }
+    Card {
+        icon: @image-url("../icons/mic.svg");
+        title: "Sound is only heard while an audio look is on";
+        help: "White Rabbit listens only while a panel shows an audio look or the keyboard audio show is on. With the laptop's microphone switch off it stops listening to the microphone, and checks again every 30 seconds.";
+    }
+    if PowerPage.power-now != "": Status { text: PowerPage.power-now; }
+    if PowerPage.status != "": Status { text: PowerPage.status; }
+}

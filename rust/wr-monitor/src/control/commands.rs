@@ -143,6 +143,7 @@ impl Commands {
             "config_file": config_file,
             "brightness": Self::brightness_state(&settings),
             "gpus": self.system.gpus(),
+            "keyboard_dim": self.shared.keyboard_dim.load(std::sync::atomic::Ordering::SeqCst),
         })))
     }
 

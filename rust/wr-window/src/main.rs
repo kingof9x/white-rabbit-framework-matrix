@@ -88,6 +88,7 @@ pub fn start_page(tab: &str) -> &'static str {
         "audio" | "music" => "music",
         "firmware" => "firmware",
         "shortcuts" => "shortcuts",
+        "power" | "battery" => "power",
         "info" | "about" => "about",
         "settings" => "settings",
         _ => "home",

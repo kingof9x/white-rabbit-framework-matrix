@@ -92,6 +92,8 @@ mod paths;
 mod plug;
 /// When the panels should turn off: lid closed, screen off, sleep, laptop screen unused.
 mod power;
+/// Battery saving's facts from Windows: on battery, and seconds since the last input.
+mod presence;
 
 /// Start-up order on Windows (see the header above).
 #[cfg(windows)]

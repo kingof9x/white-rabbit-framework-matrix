@@ -82,7 +82,9 @@ impl<T: Clone + Send + 'static> Background<T> {
                         let v = read();
                         *lock(&value) = v;
                     }
-                    let wait = *lock(&interval);
+                    // Battery saving's "Read sensors" can only make the wait longer, never shorter.
+                    let slowest = crate::monitor::SENSOR_SECONDS.load(std::sync::atomic::Ordering::Relaxed);
+                    let wait = (*lock(&interval)).max(Duration::from_secs(slowest));
                     // At least 100 ms between readings, whatever the reader asks for, so a bad interval
                     // can't turn this into a busy loop.
                     std::thread::sleep(wait.max(Duration::from_millis(100)));

@@ -19,6 +19,27 @@ use std::sync::{Mutex, MutexGuard};
 
 /// The largest the log file gets before it is moved aside and a new one starts.
 pub const MAX_BYTES: u64 = 1_000_000;
+/// The same for test builds, which also write the detailed lines (see [`detailed`]).
+pub const MAX_BYTES_DETAILED: u64 = 5_000_000;
+
+/// Whether `detail!` lines are written: in test builds (version "x.y-test.N", or a local build with no
+/// version), or when WHITE_RABBIT_DETAIL_LOG=1 is set. Real releases leave them out.
+pub fn detailed() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let test_build = option_env!("WHITE_RABBIT_VERSION").is_none_or(|v| v.is_empty() || v.contains("-test"));
+        test_build || std::env::var("WHITE_RABBIT_DETAIL_LOG").is_ok_and(|v| v == "1")
+    })
+}
+
+/// The size limit in use (see [`MAX_BYTES`]).
+fn max_bytes() -> u64 {
+    if detailed() {
+        MAX_BYTES_DETAILED
+    } else {
+        MAX_BYTES
+    }
+}
 
 /// The log file's path once `init` has run; `None` means "write to standard error". The lock also
 /// serialises writers, so each line is written whole.
@@ -60,7 +81,7 @@ pub fn init(path: PathBuf) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    rotate_if_full(&path, MAX_BYTES);
+    rotate_if_full(&path, max_bytes());
     *file() = Some(path);
 }
 
@@ -73,7 +94,7 @@ pub fn write(level: &str, message: &str) {
     let line = format!("{} {level}: {message}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
     let guard = file();
     match guard.as_ref() {
-        Some(path) => append(path, &line, MAX_BYTES),
+        Some(path) => append(path, &line, max_bytes()),
         None => eprint!("{line}"),
     }
 }
@@ -92,6 +113,14 @@ fn append(path: &Path, line: &str, max: u64) {
 #[macro_export]
 macro_rules! info {
     ($($t:tt)*) => { $crate::log::write("INFO", &format!($($t)*)) };
+}
+
+/// Logs a line at level DETAIL, only in test builds ([`log::detailed`](crate::log::detailed)): the
+/// step-by-step trace for tracking down bugs (every setting sent to the keyboard and macropad, what
+/// they report back). The arguments aren't even formatted in a release.
+#[macro_export]
+macro_rules! detail {
+    ($($t:tt)*) => { if $crate::log::detailed() { $crate::log::write("DETAIL", &format!($($t)*)) } };
 }
 
 /// Logs a line at level WARNING, with `format!` arguments.
