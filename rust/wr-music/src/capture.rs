@@ -56,6 +56,16 @@ pub const STALE_AUDIO: Duration = Duration::from_millis(250);
 /// this long it has stalled (e.g. after the screen turned off or another app took the microphone),
 /// so it is opened again. Playback is not checked: it gives nothing whenever nothing plays.
 pub const MIC_STALL: Duration = Duration::from_secs(5);
+/// A microphone that gives only exact zeros for this long is switched off (the Framework 16's
+/// microphone switch cuts the microphone, but Windows keeps listing it and records perfect silence,
+/// unlike a real microphone in a quiet room, which always has a little noise). Its recording is then
+/// closed, so nothing listens for nothing.
+pub const MIC_OFF_AFTER: Duration = Duration::from_secs(10);
+/// How long a switched-off microphone stays closed before it is opened to check again.
+pub const MIC_OFF_RECHECK: Duration = Duration::from_secs(30);
+/// After a recheck, this much perfect silence means it is still switched off.
+pub const MIC_STILL_OFF_AFTER: Duration = Duration::from_secs(2);
+
 /// What the settings show for "no particular microphone".
 pub const DEFAULT_MICROPHONE: &str = "Default microphone";
 
@@ -104,6 +114,8 @@ pub struct SampleBuffer {
     pos: usize,
     /// When sound last arrived (None before the first), for the staleness and stall checks.
     updated: Option<Instant>,
+    /// When a sample that isn't exactly zero last arrived, for the microphone switch check.
+    heard: Option<Instant>,
 }
 
 impl Default for SampleBuffer {
@@ -115,7 +127,7 @@ impl Default for SampleBuffer {
 impl SampleBuffer {
     /// An all-silent buffer that has never been updated.
     pub fn new() -> Self {
-        SampleBuffer { frames: vec![[0.0; 2]; FFT_SIZE].into_boxed_slice(), pos: 0, updated: None }
+        SampleBuffer { frames: vec![[0.0; 2]; FFT_SIZE].into_boxed_slice(), pos: 0, updated: None, heard: None }
     }
 
     /// Adds interleaved samples with `channels` channels per frame: a single channel goes to both
@@ -138,6 +150,14 @@ impl SampleBuffer {
             self.pos = (self.pos + 1) % FFT_SIZE;
         }
         self.updated = Some(now);
+        if samples.iter().any(|&v| v != 0.0) {
+            self.heard = Some(now);
+        }
+    }
+
+    /// When a sample that isn't exactly zero last arrived.
+    pub fn heard(&self) -> Option<Instant> {
+        self.heard
     }
 
     /// The latest FFT_SIZE frames, oldest first; all zero when nothing has arrived for [`STALE_AUDIO`].
@@ -276,6 +296,10 @@ struct State {
     current_id: Option<String>,
     /// When the current recording was started, for the microphone stall check.
     recording_since: Option<Instant>,
+    /// The microphone seems switched off: closed until then (see [`MIC_OFF_AFTER`]).
+    mic_off_until: Option<Instant>,
+    /// The microphone was found switched off and hasn't sent real sound since.
+    mic_off: bool,
 }
 
 /// Records sound into a buffer holding the last FFT_SIZE stereo frames.
@@ -418,6 +442,9 @@ impl Capture {
     /// One look at the devices: reopen a stalled microphone, follow a new default device, retry
     /// after an error.
     fn check(self: &Arc<Self>, error_logged: &mut bool) {
+        if self.input_mode == InputMode::Microphone && self.follow_mic_switch(Instant::now()) {
+            return;
+        }
         if self.stalled(Instant::now()) {
             let mut state = lock(&self.state);
             warn!(
@@ -474,6 +501,46 @@ impl Capture {
                 state.current_id = None;
             }
         }
+    }
+
+    /// The microphone switch: closes a microphone that sends perfect silence and opens it again every
+    /// [`MIC_OFF_RECHECK`] to see whether it is back. True while it stays closed (the rest of `check`
+    /// is skipped then).
+    fn follow_mic_switch(&self, now: Instant) -> bool {
+        let heard = lock(&self.buffer).heard();
+        let mut state = lock(&self.state);
+        if state.mic_off_until.is_some_and(|t| now < t) {
+            return true;
+        }
+        state.mic_off_until = None;
+        let Some(since) = state.recording_since.filter(|_| state.current_id.is_some()) else { return false };
+        // Real sound since this recording started: the switch is on
+        if heard.is_some_and(|h| h >= since) {
+            if state.mic_off {
+                state.mic_off = false;
+                state.problem = None;
+                info!("Audio visualizer: the microphone sends sound again");
+            }
+            return false;
+        }
+        let limit = if state.mic_off { MIC_STILL_OFF_AFTER } else { MIC_OFF_AFTER };
+        if now.saturating_duration_since(since) < limit {
+            return false;
+        }
+        if !state.mic_off {
+            info!(
+                "Audio visualizer: {} sends only silence (microphone switch off?); listening again every {} seconds",
+                state.device_name.as_deref().unwrap_or("the microphone"),
+                MIC_OFF_RECHECK.as_secs()
+            );
+        }
+        state.mic_off = true;
+        state.problem = Some("The microphone seems to be switched off, so White Rabbit isn't listening to it.".into());
+        // Ends the recording thread at its next look; the next check after the wait opens it again
+        state.generation += 1;
+        state.current_id = None;
+        state.mic_off_until = Some(now + MIC_OFF_RECHECK);
+        true
     }
 
     /// The device to record, setting or clearing `problem` on the way.
@@ -759,6 +826,37 @@ mod tests {
             self.live.fetch_sub(1, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    /// The microphone switch: perfect silence for MIC_OFF_AFTER closes the recording, it stays closed
+    /// for MIC_OFF_RECHECK, and real sound after reopening clears the problem. Any noise at all (here a
+    /// tiny 0.0001) counts as a working microphone.
+    #[test]
+    fn a_switched_off_microphone_is_closed_and_checked_again() {
+        let backend: Arc<dyn Backend> = Arc::new(Fake::default());
+        let capture = Capture::new(InputMode::Microphone, "", None, backend, FAST);
+        let t0 = Instant::now();
+        let open = |at: Instant| {
+            let mut state = lock(&capture.state);
+            state.current_id = Some("mic".into());
+            state.recording_since = Some(at);
+        };
+        open(t0);
+        lock(&capture.buffer).push_at(&[0.0; 64], 2, t0);
+        assert!(!capture.follow_mic_switch(t0 + MIC_OFF_AFTER - Duration::from_secs(1)));
+        let off = t0 + MIC_OFF_AFTER;
+        assert!(capture.follow_mic_switch(off), "closed after perfect silence");
+        assert!(lock(&capture.state).current_id.is_none());
+        assert!(capture.problem().is_some());
+        assert!(capture.follow_mic_switch(off + MIC_OFF_RECHECK - Duration::from_secs(1)), "stays closed");
+        let t1 = off + MIC_OFF_RECHECK;
+        assert!(!capture.follow_mic_switch(t1), "opened again to check");
+        open(t1);
+        lock(&capture.buffer).push_at(&[0.0001, 0.0], 2, t1 + Duration::from_millis(500));
+        assert!(!capture.follow_mic_switch(t1 + MIC_STILL_OFF_AFTER + Duration::from_secs(1)));
+        assert!(capture.problem().is_none(), "the microphone is back");
+        // A quiet but working microphone is never closed
+        assert!(!capture.follow_mic_switch(t1 + Duration::from_secs(60)));
     }
 
     /// Supervisor interval in the tests, so changes are noticed within milliseconds.

@@ -920,6 +920,11 @@ fn tick(app: &AppWindow, st: &mut State) {
         let on = !st.audio_on;
         st.set_audio(on);
     }
+    // Battery saving (the monitor decides; `watch_saving` asks it): dim or darken the devices.
+    let saving = SAVING.load(std::sync::atomic::Ordering::Relaxed);
+    if SAVING_SENT.swap(saving, std::sync::atomic::Ordering::Relaxed) != saving {
+        st.engine.send(Command::SetSaving(saving));
+    }
     // The Lighting page pauses the audio show and the battery picture while it is open.
     st.set_lighting_pause(g.get_page() == "lighting");
     // Copy the snapshot and release the engine's lock at once, so the engine is never kept waiting
@@ -1502,6 +1507,29 @@ fn take_keyboard() -> bool {
     reply.and_then(|r| r.get("audio").and_then(|a| a.as_bool())).unwrap_or(false)
 }
 
+/// Battery saving's brightness for the keyboard and macropad, in percent of the user's own (100 = as
+/// set, 0 = off), as the monitor last said (`watch_saving`); and what `tick` last gave the engine.
+static SAVING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
+static SAVING_SENT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(100);
+
+/// While the window holds the keyboard, the monitor can't dim it for Battery saving (locked, away, on
+/// battery), so a thread asks the monitor every 2 seconds how dim it should be ("keyboard_dim" in its
+/// status) for `tick` to pass on. No answer (no monitor) means as set.
+fn watch_saving() {
+    let started = std::thread::Builder::new().name("battery-saving".into()).spawn(|| loop {
+        let reply = crate::link::request(serde_json::json!({"cmd": "status"}), Duration::from_millis(1500));
+        let dim = reply.and_then(|r| r.get("keyboard_dim").and_then(|d| d.as_u64())).unwrap_or(0).min(100);
+        let percent = 100 - dim as u8;
+        if SAVING.swap(percent, std::sync::atomic::Ordering::Relaxed) != percent {
+            wr_core::detail!("Battery saving: the monitor says keyboard and macropad at {percent}%");
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    });
+    if let Err(e) = started {
+        wr_core::warn!("Can't start the battery saving thread: {e}");
+    }
+}
+
 /// Ctrl+Alt+Shift+M was pressed (set by the shortcut watcher, picked up by `tick`).
 ///
 /// An atomic flag because the shortcut is seen on the keyboard hook's thread, not the UI thread.
@@ -2060,6 +2088,9 @@ pub fn wire(app: &AppWindow) {
         });
     }
     RUNNING.with(|r| *r.borrow_mut() = Some((st, timer)));
+    if !demo {
+        watch_saving();
+    }
 }
 
 #[cfg(test)]

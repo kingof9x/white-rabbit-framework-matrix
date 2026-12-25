@@ -39,6 +39,7 @@ pub mod pyround;
 pub mod queue;
 pub mod render;
 pub mod sand;
+pub mod saving;
 pub mod settings;
 
 /// The grid type and its size are used everywhere, so they are re-exported at the crate root

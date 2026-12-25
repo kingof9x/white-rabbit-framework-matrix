@@ -36,6 +36,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows_sys::Win32::System::SystemServices::{GUID_CONSOLE_DISPLAY_STATE, GUID_LIDSWITCH_STATE_CHANGE};
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -95,6 +96,9 @@ const PBT_APMSUSPEND: usize = 0x0004;
 const PBT_APMRESUMESUSPEND: usize = 0x0007;
 /// The PC woke up (sent on every resume, user present or not).
 const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+// WM_WTSSESSION_CHANGE's wparam values (wtsapi32.h): this session was locked / unlocked.
+const WTS_SESSION_LOCK: usize = 0x7;
+const WTS_SESSION_UNLOCK: usize = 0x8;
 /// A power setting we registered for changed; lparam points at a POWERBROADCAST_SETTING.
 const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 
@@ -717,6 +721,21 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             // TRUE: we accept every power request (we never block sleep).
             1
         }
+        WM_WTSSESSION_CHANGE => {
+            // The main loop reads the flag on its next pass (Battery saving, `monitor.rs`).
+            match wparam {
+                WTS_SESSION_LOCK => {
+                    info!("Windows locked");
+                    ui.shared.locked.store(true, Ordering::SeqCst);
+                }
+                WTS_SESSION_UNLOCK => {
+                    info!("Windows unlocked");
+                    ui.shared.locked.store(false, Ordering::SeqCst);
+                }
+                _ => {}
+            }
+            0
+        }
         WM_DISPLAYCHANGE => {
             check_builtin_screen();
             recheck_soon(hwnd);
@@ -813,6 +832,10 @@ pub fn run(shared: Arc<Shared>) {
             if RegisterPowerSettingNotification(hwnd as HANDLE, &guid, 0) == 0 {
                 warn!("Couldn't listen for the lid / screen turning off");
             }
+        }
+        // Lock and unlock of this Windows session, for Battery saving's "When Windows is locked".
+        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
+            warn!("Couldn't listen for Windows being locked");
         }
         check_builtin_screen();
         SetTimer(hwnd, TIMER_PERIODIC, DISPLAY_CHECK_MS, None);

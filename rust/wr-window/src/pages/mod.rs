@@ -14,6 +14,7 @@ pub mod games;
 pub mod math;
 pub mod monitor;
 pub mod music;
+pub mod power;
 pub mod shortcuts;
 pub mod startup;
 pub mod updates;
@@ -35,6 +36,7 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
     draw::wire(ctx, app);
     monitor::editor::wire(ctx, app);
     shortcuts::wire(ctx, app);
+    power::wire(ctx, app);
     about::wire(ctx, app);
     updates::wire(ctx, app);
 }

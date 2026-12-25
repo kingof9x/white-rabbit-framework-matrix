@@ -64,12 +64,38 @@ is what some antivirus programs used to flag.
 
 ## What's new
 
-### Not released yet (on `main` since 1.6)
+### Not released yet (on `main` since 1.8)
+
+- **When an LED panel goes dark,** the log now says which port was lost,
+  whether Windows still sees the panel and how long it was gone, and
+  *Tray > Save diagnostics* saves one file with the log and Windows' status
+  for every Framework module.
+- **Keyboard picture fix:** the Lighting page's white test no longer turns the
+  chosen look plain white on Home and Lighting.
+
+### 1.8: painting saved on the devices, even dimming
+
+- **Painting saved on the keyboard and macropad** is read back when they
+  connect and shown on the Lighting page (it explained the dim red macropad
+  keys).
+- **LED power dims every key evenly:** turned well down, it now dims through
+  the colour levels instead of the LED chip's current, so no group of keys goes
+  dark or red first. The macropad's battery picture has its own brightness.
+
+### 1.7: audio reactivity on Home, and a code review
 
 - **Audio reactivity at the top of Home:** one switch for the LED panels and one
   for the keyboard, each with its own sound source (what the laptop is playing,
   or any microphone).
 - **Battery app:** the battery now reaches the panel's last row.
+- **Key mapping:** finds F12, picks Framework Control from a list, a clearer
+  Fn lock, settings-style cards, and an *Update firmware* button.
+- **Macropad:** shows the battery charge; audio rows line up.
+- **Home** draws the panels, keyboard and macropad where they really sit.
+- **Lighting page:** pauses the audio show and battery picture while open, with
+  a *Turn off audio reactivity* button.
+- **A full code review** with 16 possible bugs fixed, stress tests, and lower
+  memory use for the background app ([REVIEW.md](REVIEW.md)).
 
 ### 1.6: the keyboard joins, and a new system monitor
 
@@ -491,6 +517,6 @@ Thanks to everyone who worked on those.
 ## Project status
 
 **Status:** Active  
-**Waiting on:** Developer: testing 1.6 on the laptop (keyboard merge, Top row, new monitor halves, Home audio reactivity)  
+**Waiting on:** Developer: testing two pull requests on the laptop: battery saving ([#125](https://github.com/kingof9x/white-rabbit-framework-matrix/pull/125)) and macropad light shows ([#126](https://github.com/kingof9x/white-rabbit-framework-matrix/pull/126)). 1.8 is released.  
 **Notes:** One tray app for the Framework 16's LED Matrix panels and RGB keyboard and macropad, all in Rust (about 6 MB in memory, down from 66 MB in Python). Not code-signed yet.  
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-25

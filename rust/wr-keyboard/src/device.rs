@@ -117,6 +117,15 @@ impl Device {
     /// Sends a report without reading the answer. Used for the bootloader command (the device resets
     /// and never answers) and for clock sync, where answers are collected later.
     pub fn send(&self, req: &Report) -> Result<()> {
+        // Test builds: every setting sent (not the 30-a-second frames or the clock)
+        if req[0] == proto::CMD_SET && wr_core::log::detailed() {
+            let id = req[2];
+            if id != proto::ValueId::Frame as u8 && id != proto::ValueId::Clock as u8 {
+                let payload = &req[3..];
+                let len = payload.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                wr_core::detail!("{} <- {} {:?}", self.kind.name(), proto::value_name(id), &payload[..len]);
+            }
+        }
         self.port.write(req)
     }
 

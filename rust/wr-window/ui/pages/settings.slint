@@ -66,6 +66,10 @@ export component SettingsPage inherits VerticalLayout {
     if Kb.kb-present || Kb.mod-present: Card { link: true; icon: @image-url("../icons/keyboard.svg"); title: "Keyboard & macropad";
         help: "Which keyboard you have (clear or black keys) and which side the macropad or numpad is on."; clicked => { App.page = "kbsetup"; } }
     Rectangle { height: 14px; }
+    SectionTitle { text: "Power"; }
+    Card { link: true; icon: @image-url("../icons/battery_saver.svg"); title: "Battery saving";
+        help: "Turn the lights off when Windows is locked or you're away, dim them on battery, and choose how often the panels redraw."; clicked => { App.page = "power"; } }
+    Rectangle { height: 14px; }
     SectionTitle { text: "Updates"; }
     Card {
         icon: @image-url("../icons/arrow_sync.svg");
