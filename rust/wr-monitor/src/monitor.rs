@@ -12,7 +12,7 @@
 //! flag is only sent when it has to change, because each change costs a serial command.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -29,6 +29,10 @@ use wr_panel::overlay::EffectsOverlay;
 use wr_panel::panel::Panels;
 
 use wr_core::{error, info, warn};
+
+/// The shortest time between two sensor readings, in seconds (Battery saving's "Read sensors").
+/// Set by the main loop, read by every `Background` reading thread.
+pub static SENSOR_SECONDS: AtomicU64 = AtomicU64::new(1);
 
 /// How long Identify panels shows each panel's own name before the apps' names.
 const NAME_SECONDS: f64 = 2.0;
@@ -48,6 +52,12 @@ pub struct Shared {
     pub next_app: AtomicBool,
     /// The lid is closed, the screen is off or the PC is going to sleep (and the setting is on).
     pub power_sleep: AtomicBool,
+    /// Windows is locked (WM_WTSSESSION_CHANGE, set by the tray window).
+    pub locked: AtomicBool,
+    /// How much darker Battery saving wants the keyboard and macropad right now, in percent of the
+    /// user's own brightness (0 = as set, 100 = off). The window reads it from "status" while it
+    /// holds the keyboard.
+    pub keyboard_dim: AtomicU8,
     /// Read the layout file again.
     pub reload: AtomicBool,
     /// Quit was chosen: the main loop darkens the panels, stops the drawing threads and ends.
@@ -229,6 +239,12 @@ pub struct Monitor {
     last_grids: [Option<Grid>; 2],
     /// The low-battery message's state.
     low_battery: LowBattery,
+    /// Battery saving's facts from Windows: (on battery, seconds since the last input).
+    pub presence: Box<dyn Fn() -> (bool, u64) + Send>,
+    /// What Battery saving does right now, and the reason last written to the log.
+    saving: (wr_core::saving::Now, &'static str),
+    /// When Windows was locked (None while it isn't).
+    locked_at: Option<Instant>,
 }
 
 /// Says so on the text line once when the battery drops to 20% (again after charging): Python's
@@ -343,7 +359,40 @@ impl Monitor {
             settings_stamp: None,
             last_grids: [None, None],
             low_battery: LowBattery::default(),
+            presence: Box::new(crate::presence::facts),
+            saving: (wr_core::saving::Now::NORMAL, "plugged in"),
+            locked_at: None,
         }
+    }
+
+    /// Works out what Battery saving wants now (see `wr_core::saving`), logs a change, and passes it
+    /// on: the sensor threads' pace and the keyboard's brightness. The panels' part is done by `step`.
+    fn follow_saving(&mut self) -> wr_core::saving::Now {
+        let saving = self.shared.settings.lock().unwrap().saving.clone();
+        let (on_battery, idle) = (self.presence)();
+        // Locked: dark, except for a while after a key press on the lock screen
+        let locked = self.shared.locked.load(Ordering::SeqCst);
+        if !locked {
+            self.locked_at = None;
+        } else if self.locked_at.is_none() {
+            self.locked_at = Some(Instant::now());
+        }
+        let locked_seconds = self.locked_at.map(|t| t.elapsed().as_secs());
+        let (now, why) = saving.now(on_battery, wr_core::saving::lock_keeps_dark(locked_seconds, idle), idle);
+        if (now, why) != self.saving {
+            if now.off != self.saving.0.off || now.percent != self.saving.0.percent || why != self.saving.1 {
+                info!("Battery saving: {}", now.describe(why));
+            }
+            self.saving = (now, why);
+            SENSOR_SECONDS.store(now.sensor_seconds as u64, Ordering::SeqCst);
+            let percent = if now.off { 0 } else { now.percent };
+            self.shared.keyboard_dim.store(100 - percent, Ordering::SeqCst);
+            #[cfg(windows)]
+            if let Some(job) = crate::keyboard::job() {
+                job.set_percent(percent);
+            }
+        }
+        now
     }
 
     /// Locates and reads the layout file again (tray "Reload config", the window, or a changed file).
@@ -418,7 +467,9 @@ impl Monitor {
             self.redraw = true;
         }
 
-        let power_sleep = self.shared.power_sleep.load(Ordering::SeqCst);
+        let saving = self.follow_saving();
+        // Battery saving's "off" (locked, or away) turns the panels off the same way the lid does.
+        let power_sleep = self.shared.power_sleep.load(Ordering::SeqCst) || saving.off;
         if self.shared.paused.load(Ordering::SeqCst) || power_sleep {
             // First pass after pausing/sleeping: blank once, then only wait.
             if !self.blanked {
@@ -458,7 +509,8 @@ impl Monitor {
             (self.screen_brightness)()
         } else {
             settings.brightness_level as f64 / 100.0
-        };
+        } * saving.percent as f64
+            / 100.0;
         // fg: the brightness (0-255) of lit LEDs; bg: of the dim background/borders, both from the ratio.
         let (fg, bg) = brightness_values(ratio);
 
@@ -574,7 +626,8 @@ impl Monitor {
         }
         self.latch = false;
         self.redraw = false;
-        Duration::from_millis(100)
+        // 10 redraws a second normally; Battery saving can make it fewer
+        Duration::from_millis(1000 / saving.redraw_per_second.clamp(1, 10) as u64)
     }
 
     /// Music mode puts the audio visualizer on every panel; otherwise a panel showing the
