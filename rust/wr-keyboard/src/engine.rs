@@ -1494,8 +1494,10 @@ impl Engine {
         } else {
             self.status.lock().unwrap().battery_colors.clear();
             (self.repaint)();
-            // Back to the battery picture straight away, if it is on
+            // Back to the battery picture straight away, if it is on (sent even if it looks the same
+            // as the last battery frame, since the show has been drawn over it since)
             if self.shows_battery() {
+                self.battery_sent.0.clear();
                 self.charge_read = None;
                 self.render_battery();
             }
