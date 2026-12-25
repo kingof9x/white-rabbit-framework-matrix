@@ -66,6 +66,13 @@ is what some antivirus programs used to flag.
 
 ### Not released yet (on `main` since 1.8)
 
+- **Battery saving** (Settings): on battery, the LED panels, keyboard and
+  macropad can turn off when Windows is locked, dim and then turn off when
+  nobody has used the PC for a while, dim the whole time, and redraw more
+  slowly. Plugging in puts everything back.
+- **Macropad light shows** (Macropad page): idle shows and key-press effects
+  in the style of a Midi Fighter, with up to three colours and a sweep when the
+  layer changes. They play with the window closed.
 - **When an LED panel goes dark,** the log now says which port was lost,
   whether Windows still sees the panel and how long it was gone, and
   *Tray > Save diagnostics* saves one file with the log and Windows' status
@@ -517,6 +524,6 @@ Thanks to everyone who worked on those.
 ## Project status
 
 **Status:** Active  
-**Waiting on:** Developer: testing two pull requests on the laptop: battery saving ([#125](https://github.com/kingof9x/white-rabbit-framework-matrix/pull/125)) and macropad light shows ([#126](https://github.com/kingof9x/white-rabbit-framework-matrix/pull/126)). 1.8 is released.  
+**Waiting on:** Developer: publishing 1.9 (battery saving and macropad light shows are merged and ready to release).  
 **Notes:** One tray app for the Framework 16's LED Matrix panels and RGB keyboard and macropad, all in Rust (about 6 MB in memory, down from 66 MB in Python). Not code-signed yet.  
 **Last updated:** 2026-12-25
