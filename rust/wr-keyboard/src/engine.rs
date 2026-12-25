@@ -36,6 +36,7 @@ use crate::device::{self, Device, Found};
 use crate::effects::{EffectParams, Renderer, Rgb};
 use crate::keycodes::{KeyWrite, Keymap};
 use crate::layout::{CombinedLayout, MacropadSide, Point};
+use crate::lightshow::{LightShow, Lights};
 use crate::protocol::{self as proto, DeviceInfo, DeviceKind, LedPoint, LightState};
 use crate::sim::SimPort;
 use hidapi::HidApi;
@@ -60,6 +61,8 @@ const CLOCK_SYNC_INTERVAL: Duration = Duration::from_secs(10);
 /// How often the macropad's battery picture is redrawn: often enough for the charging pulse to look
 /// smooth, well inside the firmware's 3 second host mode fallback, and only 3 small messages a frame.
 const BATTERY_INTERVAL: Duration = Duration::from_millis(100);
+/// How often the light show reads the macropad's layer, to sweep across when it changes.
+const LAYER_READ_INTERVAL: Duration = Duration::from_millis(150);
 /// How often the battery itself is asked for its charge while charging (the picture follows the
 /// charge closely then). Unplugged the charge falls slowly, so it is asked every 30 seconds. Either
 /// way it is only Windows' own stored figure (GetSystemPowerStatus), which doesn't wake the battery.
@@ -132,6 +135,9 @@ pub enum Command {
     /// PC's frames are never touched. Nothing is saved on the devices; the user's own gains come back
     /// at 100 or when the engine stops.
     SetSaving(u8),
+    /// Midi Fighter style light shows on the macropad (Macropad page). While one is on (see
+    /// [`LightShow::is_on`]) the PC draws the macropad, as for the battery picture, which it replaces.
+    SetLights(LightShow),
     /// Look for devices now instead of waiting for the next scan.
     Rescan,
     /// Give the lights back to the devices and end the thread (see [`EngineHandle::shutdown`]).
@@ -240,7 +246,7 @@ pub struct Status {
     pub audio_level: f32,
     /// Audio mode's last frame per device (LED order): [keyboard, macropad].
     pub audio_colors: [Vec<Rgb>; 2],
-    /// The macropad's battery picture (LED order) while it shows the battery charge, else empty.
+    /// The macropad's own PC-drawn picture (LED order): the battery charge or the light show, else empty.
     pub battery_colors: Vec<Rgb>,
     /// The battery charge last read, while the macropad shows it.
     pub battery: Option<Charge>,
@@ -419,6 +425,12 @@ struct Engine {
     /// Corner combos: when the last retry was, and how many were made, for a macropad whose first
     /// read failed (so the Macropad page's switch doesn't stay greyed out for good).
     combos_retry: (Instant, u8),
+    /// The macropad's light show, while one is on.
+    lights: Option<Lights>,
+    /// When the last light show frame was sent.
+    lights_frame: Instant,
+    /// The macropad layer last seen by the light show (for the layer wipe), and when it was read.
+    lights_layer: (Option<u8>, Instant),
 }
 
 /// The calibration that shows a device at `percent` of its own (`own`) brightness, or None at 100.
@@ -576,6 +588,9 @@ impl Engine {
             charge_logged: None,
             combos_retry: (Instant::now(), 0),
             saving: 100,
+            lights: None,
+            lights_frame: Instant::now(),
+            lights_layer: (None, Instant::now()),
         }
     }
 
@@ -598,6 +613,7 @@ impl Engine {
                         // The user's own brightness back before letting go, so nothing stays dimmed.
                         self.saving = 100;
                         self.apply_saving();
+                        self.set_lights(LightShow::default());
                         self.set_battery(BatteryLook::Off);
                         self.stop_audio();
                         self.stop_linked();
@@ -630,6 +646,12 @@ impl Engine {
             if self.shows_battery() && self.battery_frame.elapsed() >= BATTERY_INTERVAL {
                 self.render_battery();
             }
+            // Step 3c: or the light show, about 30 times a second so key presses show at once.
+            // (Battery saving "off": only a dark frame now and then, to keep the macropad in host mode.)
+            let lights_every = if self.saving == 0 { BATTERY_KEEP_ALIVE } else { FRAME_INTERVAL };
+            if self.shows_lights() && self.lights_frame.elapsed() >= lights_every {
+                self.render_lights();
+            }
             // Step 4: keep joined effects in step (device clocks drift apart slowly).
             if self.joined && self.last_clock_sync.elapsed() >= CLOCK_SYNC_INTERVAL {
                 self.sync_clocks();
@@ -641,7 +663,12 @@ impl Engine {
 
             // Sleep for whatever is left of this loop's period. If the work took longer than the period
             // (slow USB), go round again at once rather than falling further behind.
-            let interval = if self.linked.is_some() || self.audio.is_some() { FRAME_INTERVAL } else { IDLE_INTERVAL };
+            let interval = if self.linked.is_some() || self.audio.is_some() || (self.shows_lights() && self.saving > 0)
+            {
+                FRAME_INTERVAL
+            } else {
+                IDLE_INTERVAL
+            };
             if let Some(rest) = interval.checked_sub(tick.elapsed()) {
                 thread::sleep(rest);
             }
@@ -696,6 +723,14 @@ impl Engine {
                         self.fail(DeviceKind::Macropad, e);
                     }
                     self.refresh();
+                    // The light show sweeps across when the layer changes (`render_lights` sees it too,
+                    // but only a few frames later)
+                    if let Some(l) = self.lights.as_mut() {
+                        if self.lights_layer.0 != Some(layer) {
+                            l.wipe(self.t0_clock.elapsed().as_secs_f32());
+                            self.lights_layer = (Some(layer), Instant::now());
+                        }
+                    }
                 }
             }
             Command::SetFnLock(on) => {
@@ -869,6 +904,7 @@ impl Engine {
                     self.apply_saving();
                 }
             }
+            Command::SetLights(show) => self.set_lights(show),
             Command::SetBatteryBrightness(b) => {
                 self.battery_bright = b.max(1);
                 if self.shows_battery() {
@@ -954,7 +990,7 @@ impl Engine {
                     // too and `fail` handles it.
                     if self.linked.is_some()
                         || self.audio.is_some()
-                        || (kind == DeviceKind::Macropad && self.battery != BatteryLook::Off)
+                        || (kind == DeviceKind::Macropad && self.pad_drawn())
                     {
                         let _ = dev.transact(&proto::set_host_mode(true));
                     }
@@ -1171,7 +1207,7 @@ impl Engine {
         }
         for o in self.open.values() {
             // The macropad stays in host mode while it shows the battery.
-            if o.dev.kind == DeviceKind::Macropad && self.battery != BatteryLook::Off {
+            if o.dev.kind == DeviceKind::Macropad && self.pad_drawn() {
                 continue;
             }
             // Best effort: a device that fails here falls back by itself within a few seconds.
@@ -1191,7 +1227,8 @@ impl Engine {
         let mut presses = Vec::new();
         // Only poll for key presses when the show uses them: it costs a round trip per device.
         if self.audio.as_ref().is_some_and(|r| r.show.keys != KeyReact::Off || r.show.look == AudioLook::Typing) {
-            let kinds: Vec<DeviceKind> = self.open.values().map(|o| o.dev.kind).collect();
+            // Not the macropad while it has its own picture: its presses belong to the light show.
+            let kinds = self.drawn_kinds();
             for kind in kinds {
                 match self.open[&key(kind)].dev.transact(&proto::key_events_request()) {
                     Ok(p) => presses
@@ -1218,7 +1255,7 @@ impl Engine {
         // Average band level, 0..1, for the meter on the Audio page.
         let level = bands.iter().sum::<f32>() / bands.len().max(1) as f32;
         let (device, problem) = (run.listener.device(), run.listener.problem());
-        let battery_on = self.battery != BatteryLook::Off;
+        let battery_on = self.battery != BatteryLook::Off || self.lights.is_some();
         let kinds: Vec<DeviceKind> =
             self.open.values().map(|o| o.dev.kind).filter(|k| *k != DeviceKind::Macropad || !battery_on).collect();
         let mut colors_out: [Vec<Rgb>; 2] = Default::default();
@@ -1267,7 +1304,7 @@ impl Engine {
         }
         for o in self.open.values() {
             // The macropad stays in host mode while it shows the battery.
-            if o.dev.kind == DeviceKind::Macropad && self.battery != BatteryLook::Off {
+            if o.dev.kind == DeviceKind::Macropad && self.pad_drawn() {
                 continue;
             }
             let _ = o.dev.transact(&proto::set_host_mode(false));
@@ -1281,13 +1318,9 @@ impl Engine {
     }
 
     /// The open devices that Linked effects and the audio show draw: all of them, except the macropad
-    /// while it shows the battery.
+    /// while it shows the battery or a light show.
     fn drawn_kinds(&self) -> Vec<DeviceKind> {
-        self.open
-            .values()
-            .map(|o| o.dev.kind)
-            .filter(|k| *k != DeviceKind::Macropad || self.battery == BatteryLook::Off)
-            .collect()
+        self.open.values().map(|o| o.dev.kind).filter(|k| *k != DeviceKind::Macropad || !self.pad_drawn()).collect()
     }
 
     /// Painted keys (Lighting page) are drawn by the device on top of everything, the PC's frames
@@ -1298,7 +1331,7 @@ impl Engine {
     /// Called every loop; sends something only when a device's state has to change.
     fn sync_paint(&mut self) {
         let audio = self.audio.is_some();
-        let battery = self.battery != BatteryLook::Off;
+        let battery = self.pad_drawn();
         let mut failed = None;
         for o in self.open.values_mut() {
             let hide = audio || (o.dev.kind == DeviceKind::Macropad && battery);
@@ -1323,13 +1356,24 @@ impl Engine {
     /// the macropad), so it has to stay in host mode.
     fn pc_draws(&self, kind: DeviceKind) -> bool {
         self.audio.is_some()
-            || (self.linked.is_some() && (kind == DeviceKind::Keyboard || self.battery == BatteryLook::Off))
-            || (kind == DeviceKind::Macropad && self.battery != BatteryLook::Off)
+            || (self.linked.is_some() && (kind == DeviceKind::Keyboard || !self.pad_drawn()))
+            || (kind == DeviceKind::Macropad && self.pad_drawn())
     }
 
     /// The macropad is open and shows the battery.
     fn shows_battery(&self) -> bool {
-        self.battery != BatteryLook::Off && self.open.contains_key(&key(DeviceKind::Macropad))
+        self.battery != BatteryLook::Off && self.lights.is_none() && self.open.contains_key(&key(DeviceKind::Macropad))
+    }
+
+    /// The macropad is open and shows a light show.
+    fn shows_lights(&self) -> bool {
+        self.lights.is_some() && self.open.contains_key(&key(DeviceKind::Macropad))
+    }
+
+    /// The PC draws the macropad on its own (the battery picture or a light show), so Linked effects
+    /// and the audio show leave it out.
+    fn pad_drawn(&self) -> bool {
+        self.battery != BatteryLook::Off || self.lights.is_some()
     }
 
     /// Battery saving: dims every open device to `self.saving` percent of its own brightness (0 =
@@ -1385,7 +1429,8 @@ impl Engine {
         wr_core::info!("Macropad battery picture: {}", look.key());
         self.charge_logged = None;
         if let Some(o) = self.open.get(&key(DeviceKind::Macropad)) {
-            let host = look != BatteryLook::Off || self.linked.is_some() || self.audio.is_some();
+            let host =
+                look != BatteryLook::Off || self.lights.is_some() || self.linked.is_some() || self.audio.is_some();
             if was == BatteryLook::Off || !host {
                 if let Err(e) = o.dev.transact(&proto::set_host_mode(host)) {
                     self.fail(DeviceKind::Macropad, e);
@@ -1399,11 +1444,129 @@ impl Engine {
             st.battery = None;
             drop(st);
             (self.repaint)();
-        } else {
+        } else if self.shows_battery() {
+            // (Not while a light show draws the macropad: it comes back when the show stops.)
             self.charge_read = None;
             self.battery_sent.0.clear();
             self.render_battery();
         }
+    }
+
+    /// Starts, changes or stops the light show on the macropad. Works like [`Self::set_battery`]:
+    /// on, the macropad goes into host mode; off, it goes back to its own effect (or to the battery
+    /// picture, a Linked effect or the audio show, whichever still draws it).
+    fn set_lights(&mut self, show: LightShow) {
+        let was = self.lights.is_some();
+        let on = show.is_on();
+        match (&mut self.lights, on) {
+            (Some(l), true) => {
+                l.set(show);
+                return;
+            }
+            (None, false) => return,
+            _ => {}
+        }
+        wr_core::info!(
+            "Macropad light show: {}",
+            if on {
+                format!("idle {}, press {}, {} color(s)", show.idle.key(), show.press.key(), show.count)
+            } else {
+                "off".into()
+            }
+        );
+        self.lights = on.then(|| Lights::new(show));
+        self.lights_layer = (None, Instant::now());
+        if let Some(o) = self.open.get(&key(DeviceKind::Macropad)) {
+            if on {
+                // Throw away presses from before the show started
+                let _ = o.dev.transact(&proto::key_events_request());
+            }
+            let host = on || self.battery != BatteryLook::Off || self.linked.is_some() || self.audio.is_some();
+            if !was || !host {
+                if let Err(e) = o.dev.transact(&proto::set_host_mode(host)) {
+                    self.fail(DeviceKind::Macropad, e);
+                    return;
+                }
+            }
+        }
+        if on {
+            self.render_lights();
+        } else {
+            self.status.lock().unwrap().battery_colors.clear();
+            (self.repaint)();
+            // Back to the battery picture straight away, if it is on (sent even if it looks the same
+            // as the last battery frame, since the show has been drawn over it since)
+            if self.shows_battery() {
+                self.battery_sent.0.clear();
+                self.charge_read = None;
+                self.render_battery();
+            }
+        }
+    }
+
+    /// One light show frame: collect the macropad's key presses (and, for the wipe, a layer change),
+    /// draw and send. Key presses come from the firmware's queue over the lighting interface; reading
+    /// it doesn't touch the MIDI notes the keys send.
+    fn render_lights(&mut self) {
+        self.lights_frame = Instant::now();
+        let t = self.t0_clock.elapsed().as_secs_f32();
+        let Some(o) = self.open.get(&key(DeviceKind::Macropad)) else {
+            return;
+        };
+        // Battery saving has turned the lights off (locked, or away): send it dark, as the battery
+        // picture does, and leave the key presses alone until it comes back.
+        if self.saving == 0 {
+            let dark = vec![[0, 0, 0]; o.leds.len()];
+            if let Err(e) = o.dev.transact_many(&proto::encode_frame(&dark)) {
+                self.fail(DeviceKind::Macropad, e);
+            }
+            return;
+        }
+        let presses = match o.dev.transact(&proto::key_events_request()) {
+            Ok(p) => proto::parse_key_events(&p),
+            Err(e) => {
+                self.fail(DeviceKind::Macropad, e);
+                return;
+            }
+        };
+        // The layer, a few times a second, only for the wipe (the corner combo changes it on the pad)
+        let wipe_on = self.lights.as_ref().is_some_and(|l| l.show().wipe);
+        let mut new_layer = None;
+        if wipe_on && self.lights_layer.1.elapsed() >= LAYER_READ_INTERVAL {
+            match o.dev.transact(&proto::layer_request()) {
+                Ok(p) if p[0] <= 1 => new_layer = Some(p[0]),
+                Ok(_) => {}
+                Err(e) => {
+                    self.fail(DeviceKind::Macropad, e);
+                    return;
+                }
+            }
+            self.lights_layer.1 = Instant::now();
+        }
+        let cells = battery::grid(&o.leds);
+        let leds = o.leds.clone();
+        let Some(lights) = self.lights.as_mut() else {
+            return;
+        };
+        for led in presses {
+            if let Some(&(c, r)) = cells.get(led as usize) {
+                lights.press(c as f32, r as f32, t);
+            }
+        }
+        if let Some(layer) = new_layer {
+            // The first reading only sets where we start from
+            if self.lights_layer.0.is_some_and(|was| was != layer) {
+                lights.wipe(t);
+            }
+            self.lights_layer.0 = Some(layer);
+        }
+        let colors = lights.render(&leds, t);
+        if let Err(e) = self.open[&key(DeviceKind::Macropad)].dev.transact_many(&proto::encode_frame(&colors)) {
+            self.fail(DeviceKind::Macropad, e);
+            return;
+        }
+        self.status.lock().unwrap().battery_colors = colors;
+        (self.repaint)();
     }
 
     /// One battery frame on the macropad: reads the charge every few seconds, draws the look and
@@ -1718,6 +1881,36 @@ mod tests {
         let d = keyboard(&st).unwrap();
         assert_eq!((d.state.mode, d.state.val), (state.mode, 200), "the look is untouched");
         drop(st);
+        h.shutdown();
+    }
+
+    /// A light show draws the macropad from its key presses (the pretend macropad "types"), beside a
+    /// Linked effect on the keyboard, and wins over the battery picture until it is turned off.
+    #[test]
+    fn the_light_show_draws_the_macropad() {
+        use crate::lightshow::{IdleShow, LightShow, PressLook};
+        let mut h = start(|| {}, true);
+        wait_for(&h, "both devices", |s| keyboard(s).is_some() && macropad(s).is_some());
+        h.send(Command::SetBattery(BatteryLook::Shape));
+        wait_for(&h, "the battery picture", |s| s.battery.is_some());
+        let show = LightShow { idle: IdleShow::Off, press: PressLook::LightUp, ..Default::default() };
+        h.send(Command::SetLights(show));
+        h.send(Command::SetLinked(Some(EffectParams::default())));
+        wait_for(&h, "the keyboard drawn", |s| keyboard(s).is_some_and(|d| d.streaming));
+        // Dark until the pretend macropad presses a key, then that key lights up (and the battery
+        // picture, never dark at the top of a shape, is gone)
+        wait_for(&h, "a key press lit", |s| {
+            s.battery_colors.len() == 24 && s.battery_colors.iter().filter(|c| c.iter().any(|&v| v > 0)).count() == 1
+        });
+        assert!(macropad(&h.status.lock().unwrap()).is_some_and(|d| d.streaming));
+        // Off: the battery picture comes back
+        h.send(Command::SetLights(LightShow::default()));
+        wait_for(&h, "the battery picture back", |s| {
+            s.battery_colors.len() == 24 && s.battery_colors.iter().filter(|c| c.iter().any(|&v| v > 0)).count() > 4
+        });
+        h.send(Command::SetBattery(BatteryLook::Off));
+        h.send(Command::SetLinked(None));
+        wait_for(&h, "the macropad back on its own effect", |s| macropad(s).is_some_and(|d| !d.streaming));
         h.shutdown();
     }
 }

@@ -2,7 +2,7 @@
 import { Theme } from "../theme.slint";
 import { Kb } from "state.slint";
 import { Card, Group, Hint, Body, RadioButton } from "../widgets.slint";
-import { OnOff, SliderRow } from "parts.slint";
+import { OnOff, SliderRow, ColorPicker } from "parts.slint";
 
 export component KbMacropadPage inherits VerticalLayout {
     spacing: 12px;
@@ -43,6 +43,69 @@ export component KbMacropadPage inherits VerticalLayout {
             }
             if Kb.pad-battery != 0: Hint { text: "Only for the battery picture: the Lighting page's brightness and LED power don't change it."; }
             if Kb.battery-now != "": Hint { text: Kb.battery-now; }
+        }
+    }
+    Card {
+        icon: @image-url("../icons/sparkle.svg");
+        title: "Light shows";
+        help: "Midi Fighter style lights. The idle show plays while you're not pressing keys and dims while you play. The keys still send their MIDI notes to Resolume as normal.";
+        VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 16px;
+                Body { text: "When idle"; width: 130px; color: Theme.text2; }
+                RadioButton { text: "Off"; checked: Kb.pad-show-idle == 0; clicked => { Kb.pad-show-idle-chosen(0); } }
+                RadioButton { text: "Rainbow"; checked: Kb.pad-show-idle == 1; clicked => { Kb.pad-show-idle-chosen(1); } }
+                RadioButton { text: "Pulse"; checked: Kb.pad-show-idle == 2; clicked => { Kb.pad-show-idle-chosen(2); } }
+                RadioButton { text: "Sparkle"; checked: Kb.pad-show-idle == 3; clicked => { Kb.pad-show-idle-chosen(3); } }
+                RadioButton { text: "Rain"; checked: Kb.pad-show-idle == 4; clicked => { Kb.pad-show-idle-chosen(4); } }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Body { text: "When you press"; width: 130px; color: Theme.text2; }
+                RadioButton { text: "Off"; checked: Kb.pad-show-press == 0; clicked => { Kb.pad-show-press-chosen(0); } }
+                RadioButton { text: "Light up"; checked: Kb.pad-show-press == 1; clicked => { Kb.pad-show-press-chosen(1); } }
+                RadioButton { text: "Spark"; checked: Kb.pad-show-press == 2; clicked => { Kb.pad-show-press-chosen(2); } }
+                RadioButton { text: "Ripple"; checked: Kb.pad-show-press == 3; clicked => { Kb.pad-show-press-chosen(3); } }
+                RadioButton { text: "Cross"; checked: Kb.pad-show-press == 4; clicked => { Kb.pad-show-press-chosen(4); } }
+            }
+            if Kb.pad-show-press != 0 || Kb.pad-show-idle == 2: HorizontalLayout {
+                spacing: 16px;
+                Body { text: "Press colors"; width: 130px; color: Theme.text2; vertical-alignment: center; }
+                RadioButton { text: "One color"; checked: Kb.pad-show-count == 1; clicked => { Kb.pad-show-count-chosen(1); } }
+                RadioButton { text: "Cycle 2"; checked: Kb.pad-show-count == 2; clicked => { Kb.pad-show-count-chosen(2); } }
+                RadioButton { text: "Cycle 3"; checked: Kb.pad-show-count == 3; clicked => { Kb.pad-show-count-chosen(3); } }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for c[i] in Kb.pad-show-swatches: Rectangle {
+                        visible: i < Kb.pad-show-count;
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: c;
+                        border-width: Kb.pad-show-slot == i ? 3px : 1px;
+                        border-color: Kb.pad-show-slot == i ? Theme.text : Theme.control-border;
+                        accessible-role: button;
+                        accessible-label: "Press color " + (i + 1);
+                        TouchArea { mouse-cursor: pointer; clicked => { Kb.pad-show-slot-chosen(i); } }
+                    }
+                }
+            }
+            if Kb.pad-show-press != 0 || Kb.pad-show-idle == 2: Hint { text: Kb.pad-show-count == 1 ? "Click the circle to change the color. Pulse breathes in this color too." : "Each key press takes the next color. Click a circle to change it. Pulse breathes in the first one."; }
+            if Kb.pad-show-press != 0 || Kb.pad-show-idle == 2: ColorPicker {
+                hue <=> Kb.pad-show-hue;
+                sat <=> Kb.pad-show-sat;
+                full: Kb.pad-show-full;
+                picked: Kb.pad-show-picked;
+                hex: Kb.pad-show-hex;
+                changed => { Kb.pad-show-color-changed(); }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Body { text: "White wipe when the layer changes"; color: Theme.text2; vertical-alignment: center; }
+                OnOff { checked: Kb.pad-show-wipe; toggled(v) => { Kb.pad-show-wipe-toggled(v); } }
+            }
+            Hint { text: "Turning a light show on turns Battery charge off, and the other way round."; }
         }
     }
     Group {

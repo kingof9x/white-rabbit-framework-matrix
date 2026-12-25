@@ -17,6 +17,7 @@ use crate::deck::{Choice, Dev, KbType, Look, Setup};
 use crate::effects::LinkedEffect;
 use crate::keycodes::APP_SLOTS;
 use crate::keys::SideModule;
+use crate::lightshow::{IdleShow, LightShow, PressLook};
 use crate::protocol::PaintMode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -69,6 +70,9 @@ pub struct Saved {
     /// How bright the battery picture is, 1..=255, whatever the Lighting page's brightness and LED
     /// power are set to.
     pub pad_battery_bright: u8,
+    /// Macropad page: Midi Fighter style light shows (idle show, key-press effect, colors, layer wipe).
+    /// Only one of this and `pad_battery` is on at a time (the window switches the other off).
+    pub pad_lights: LightShow,
     /// The "LED power" slider for the keyboard and the side module, 0 = never set. Below the device's
     /// own drive current it dims every key evenly (see `wr-window`'s `cal_to_device`), and the
     /// device only stores the result, so the slider's own value is kept here.
@@ -111,6 +115,7 @@ impl Default for Saved {
             auto_update: true,
             pad_battery: BatteryLook::Off,
             pad_battery_bright: 128,
+            pad_lights: LightShow::default(),
             cal_power: [0, 0],
         }
     }
@@ -230,6 +235,7 @@ pub fn to_text(s: &Saved) -> String {
     out += &format!("audio-input={} {}\n", if s.audio_mic { "mic" } else { "playback" }, s.audio_device);
     out += &format!("audio-colors={}\naudio-keys={}\n", s.audio_colors.key(), s.audio_keys.key());
     out += &format!("pad-battery={}\npad-battery-brightness={}\n", s.pad_battery.key(), s.pad_battery_bright);
+    out += &format!("pad-lights={}\n", lights_text(&s.pad_lights));
     out += &format!("led-power={} {}\n", s.cal_power[0], s.cal_power[1]);
     if let Some(a) = s.autostart {
         out += &format!("autostart={a}\n");
@@ -294,6 +300,7 @@ pub fn from_text(text: &str) -> Saved {
             "auto-update" => s.auto_update = v != "false",
             "audio-keys" => s.audio_keys = KeyReact::from_key(v).unwrap_or_default(),
             "pad-battery" => s.pad_battery = BatteryLook::from_key(v).unwrap_or_default(),
+            "pad-lights" => s.pad_lights = parse_lights(v),
             "pad-battery-brightness" => {
                 if let Ok(b) = v.parse::<u8>() {
                     s.pad_battery_bright = b.max(1);
@@ -383,6 +390,38 @@ pub fn save(path: &Path, s: &Saved) {
     let _ = std::fs::write(path, to_text(s));
 }
 
+/// The light show as one keyboard.txt value: "<idle> <press> <wipe> <count> h:s h:s h:s".
+fn lights_text(l: &LightShow) -> String {
+    let colors: Vec<String> = l.colors.iter().map(|(h, sat)| format!("{h}:{sat}")).collect();
+    format!("{} {} {} {} {}", l.idle.key(), l.press.key(), l.wipe as u8, l.count, colors.join(" "))
+}
+
+/// Reads [`lights_text`]'s value; anything missing or unreadable keeps its default.
+fn parse_lights(v: &str) -> LightShow {
+    let mut l = LightShow::default();
+    let w: Vec<&str> = v.split_whitespace().collect();
+    if let Some(x) = w.first().and_then(|k| IdleShow::from_key(k)) {
+        l.idle = x;
+    }
+    if let Some(x) = w.get(1).and_then(|k| PressLook::from_key(k)) {
+        l.press = x;
+    }
+    if let Some(x) = w.get(2) {
+        l.wipe = *x != "0";
+    }
+    if let Some(n) = w.get(3).and_then(|n| n.parse::<u8>().ok()) {
+        l.count = n.clamp(1, 3);
+    }
+    for (slot, c) in l.colors.iter_mut().zip(w.iter().skip(4)) {
+        if let Some((h, sat)) = c.split_once(':') {
+            if let (Ok(h), Ok(sat)) = (h.parse(), sat.parse()) {
+                *slot = (h, sat);
+            }
+        }
+    }
+    l
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +447,13 @@ mod tests {
         s.audio_keys = KeyReact::Ripple;
         s.pad_battery = BatteryLook::Shape;
         s.pad_battery_bright = 60;
+        s.pad_lights = LightShow {
+            idle: IdleShow::Sparkle,
+            press: PressLook::Spark,
+            wipe: false,
+            colors: [(10, 20), (200, 255), (0, 0)],
+            count: 2,
+        };
         s.cal_power = [90, 40];
         s.audio_device = "Microphone (Realtek(R) Audio)".into();
         s.paint.insert((Dev::Keyboard, 30), (128, 255));
