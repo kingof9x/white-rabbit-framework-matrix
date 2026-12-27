@@ -38,8 +38,12 @@ use crate::{dialogs, AppWindow, UpdatesPage};
 pub const REPO: &str = "kingof9x/white-rabbit-framework-matrix";
 /// The GitHub repository the White Rabbit panel firmware releases come from.
 pub const FIRMWARE_REPO: &str = "kingof9x/inputmodule-rs";
-/// The release file to download for an app update: the installer.
+/// The release file to download for an app update: the installer (the bloated download updates to
+/// the bloated installer, so Show Lock and TouchFreeze stay).
+#[cfg(not(feature = "bloated"))]
 const SETUP_ASSET: &str = "WhiteRabbit-setup.exe";
+#[cfg(feature = "bloated")]
+const SETUP_ASSET: &str = "WhiteRabbit-bloated-setup.exe";
 /// The release file to download for a firmware update; also the bundled firmware's file name.
 const FIRMWARE_ASSET: &str = "ledmatrix.uf2";
 
@@ -636,12 +640,14 @@ mod tests {
         let r = parse_release(
             &json!({"tag_name": "v1.5", "html_url": "https://x/1.5",
                 "assets": [{"name": "WhiteRabbit.exe", "browser_download_url": "a"},
-                           {"name": "WhiteRabbit-setup.exe", "browser_download_url": "b"}]}),
+                           {"name": "WhiteRabbit-setup.exe", "browser_download_url": "b"},
+                           {"name": "WhiteRabbit-bloated-setup.exe", "browser_download_url": "c"}]}),
             SETUP_ASSET,
             REPO,
         );
         assert_eq!(r.version, "1.5");
-        assert_eq!(r.asset_url.as_deref(), Some("b"));
+        // The bloated download updates to the bloated installer
+        assert_eq!(r.asset_url.as_deref(), Some(if cfg!(feature = "bloated") { "c" } else { "b" }));
     }
 
     /// Asks GitHub for real: `cargo test -- --ignored live_check`

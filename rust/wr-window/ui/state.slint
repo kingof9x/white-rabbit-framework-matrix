@@ -11,6 +11,8 @@ export struct PanelRow {
 
 export global App {
     in-out property <string> page: "home";
+    // The bloated download: Show Lock and TouchFreeze pages below Settings
+    in property <bool> bloated;
     in property <string> title: "White Rabbit - Framework 16 LED Control";
     in property <[PanelRow]> panels;
     in property <bool> monitor-running;

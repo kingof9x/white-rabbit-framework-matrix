@@ -41,6 +41,7 @@ pub mod render;
 pub mod sand;
 pub mod saving;
 pub mod settings;
+pub mod touchfreeze;
 
 /// The grid type and its size are used everywhere, so they are re-exported at the crate root
 /// (`wr_core::Grid`, `wr_core::WIDTH`, `wr_core::HEIGHT`).

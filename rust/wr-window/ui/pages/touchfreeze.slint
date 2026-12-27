@@ -1,0 +1,56 @@
+// TouchFreeze (bloated build only): ignores the touchpad's taps and clicks for a moment after each key
+// press, so a palm brushing the touchpad doesn't move the text cursor while you type. Saved in
+// settings.json; the monitor (WhiteRabbit.exe) does the work.
+import { Theme } from "../theme.slint";
+import { Card, SectionTitle, Hint, Status, Switch, SyncedComboBox } from "../widgets.slint";
+
+export global TouchFreezePage {
+    in-out property <bool> enabled: true;
+    // How long after a key press taps and clicks are ignored (index into delay-choices)
+    in-out property <int> delay-index: 2;
+    in property <[string]> delay-choices: ["0.3 seconds", "0.5 seconds", "0.7 seconds (normal)", "1 second", "1.5 seconds", "2 seconds"];
+    in property <string> status;
+    // A setting changed: its settings.json key and new value (bools as 0/1)
+    callback changed(string, int);
+}
+
+export component TouchFreezeView inherits VerticalLayout {
+    spacing: 4px;
+    Hint {
+        text: "Stops accidental touchpad taps and clicks while you type, so your palm can't move the text cursor or click something by mistake. Moving the pointer and scrolling still work.";
+    }
+    Rectangle { height: 8px; }
+    Card {
+        icon: @image-url("../icons/tap_single.svg");
+        title: "TouchFreeze";
+        help: TouchFreezePage.enabled ? "On: taps and clicks are ignored for a moment after each key press." : "Off: the touchpad works as normal while you type.";
+        Switch {
+            checked <=> TouchFreezePage.enabled;
+            toggled(on) => { TouchFreezePage.changed("touchfreeze_enabled", on ? 1 : 0); }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Timing"; }
+    Card {
+        icon: @image-url("../icons/timer.svg");
+        title: "Ignore taps and clicks for";
+        help: "After each key press. Longer catches more accidental taps; shorter lets you click sooner after typing. Ctrl, Alt and Shift don't count, so Ctrl+click still works.";
+        SyncedComboBox {
+            width: 210px;
+            model: TouchFreezePage.delay-choices;
+            index: TouchFreezePage.delay-index;
+            selected => {
+                TouchFreezePage.delay-index = self.current-index;
+                TouchFreezePage.changed("touchfreeze_delay", self.current-index);
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Good to know"; }
+    Card {
+        icon: @image-url("../icons/info.svg");
+        title: "Clicks from a plugged-in mouse count too";
+        help: "Windows doesn't say which device a click came from, so a mouse click right after a key press is ignored as well. Clicks in apps running as administrator can't be blocked.";
+    }
+    if TouchFreezePage.status != "": Status { text: TouchFreezePage.status; }
+}

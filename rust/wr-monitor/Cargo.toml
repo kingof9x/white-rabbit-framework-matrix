@@ -10,6 +10,10 @@ description = "White Rabbit's panel monitor and tray icon, in Rust (WhiteRabbit.
 name = "WhiteRabbit"
 path = "src/main.rs"
 
+[features]
+# The bloated download: Show Lock and TouchFreeze (src/extras.rs)
+bloated = ["dep:wr-showlock"]
+
 [dependencies]
 wr-core = { path = "../wr-core" }
 wr-panel = { path = "../wr-panel" }
@@ -27,6 +31,8 @@ sha2 = "0.10"
 getrandom = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+# Show Lock's settings and shortcut thread (bloated download only); the lock screen is WhiteRabbitLock.exe
+wr-showlock = { path = "../wr-showlock", optional = true }
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk", "network"] }
 # Weather and Framework Control's local service; Windows' own TLS, so nothing is compiled from C
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }

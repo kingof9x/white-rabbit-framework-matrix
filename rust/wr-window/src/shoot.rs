@@ -140,7 +140,7 @@ pub fn shoot(args: &[String]) {
 /// the log to check the window got through every page without crashing.
 /// The CI smoke test: open every page, change the look to each choice and back, then close.
 pub fn smoke_test(ui: &AppWindow, ctx: &Rc<app::Ctx>) {
-    let pages = [
+    let mut pages = [
         "home",
         "monitor",
         "games",
@@ -156,7 +156,12 @@ pub fn smoke_test(ui: &AppWindow, ctx: &Rc<app::Ctx>) {
         "shortcuts",
         "power",
         "about",
-    ];
+    ]
+    .to_vec();
+    // The bloated download's pages
+    if cfg!(feature = "bloated") {
+        pages.extend(["showlock", "touchfreeze"]);
+    }
     let weak = ui.as_weak();
     let ctx = ctx.clone();
     let step = std::cell::Cell::new(0usize);

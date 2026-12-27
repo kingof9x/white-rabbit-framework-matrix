@@ -91,6 +91,9 @@ pub fn start_page(tab: &str) -> &'static str {
         "power" | "battery" => "power",
         "info" | "about" => "about",
         "settings" => "settings",
+        // The bloated download's pages
+        "showlock" | "show-lock" if cfg!(feature = "bloated") => "showlock",
+        "touchfreeze" if cfg!(feature = "bloated") => "touchfreeze",
         _ => "home",
     }
 }
@@ -211,6 +214,8 @@ pub fn build(start: &str) -> (AppWindow, Rc<app::Ctx>) {
     let ui = AppWindow::new().expect("the window couldn't be made");
     let g = ui.global::<App>();
     g.set_title(window_title().into());
+    // The bloated download adds the Show Lock and TouchFreeze pages
+    g.set_bloated(cfg!(feature = "bloated"));
     let choice = theme::load_choice();
     g.set_theme_choice(theme::CHOICES.iter().position(|c| *c == choice).unwrap_or(0) as i32);
     theme::apply(&ui, &choice, &theme::read_windows());

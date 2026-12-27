@@ -13,6 +13,23 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use crate::app::Ctx;
 use crate::{AboutPage, AppWindow, Credit};
 
+/// The bloated download's extras: (name, url, what came from it)
+#[cfg(feature = "bloated")]
+const EXTRA_CREDITS: [(&str, &str, &str); 2] = [
+    (
+        "Show Lock by kingof9x",
+        "https://github.com/kingof9x/show-lock",
+        "The Show Lock page and its lock screen (MIT licence).",
+    ),
+    (
+        "TouchFreeze by Ivan Zhakov",
+        "https://github.com/macleod-ee/touchfreeze",
+        "The idea for the TouchFreeze page (written from scratch, no code copied).",
+    ),
+];
+#[cfg(not(feature = "bloated"))]
+const EXTRA_CREDITS: [(&str, &str, &str); 0] = [];
+
 /// The projects White Rabbit is based on or inspired by: (name, url, what came from it)
 /// Each entry becomes one `Credit` row on the page; the Slint side shows the name as a link to the url
 /// and the third text under it. The count (8) is part of the type, so adding a project means changing
@@ -44,7 +61,10 @@ pub fn wire(_ctx: &Rc<Ctx>, app: &AppWindow) {
     page.set_version(crate::version().into());
     // Slint list properties need a model; a `VecModel` built from plain `Credit` structs is the
     // simplest one, and `ModelRc` is the shared handle the property stores.
-    let credits: Vec<Credit> =
-        CREDITS.iter().map(|(n, u, w)| Credit { name: (*n).into(), url: (*u).into(), what: (*w).into() }).collect();
+    let credits: Vec<Credit> = CREDITS
+        .iter()
+        .chain(EXTRA_CREDITS.iter())
+        .map(|(n, u, w)| Credit { name: (*n).into(), url: (*u).into(), what: (*w).into() })
+        .collect();
     page.set_credits(ModelRc::new(VecModel::from(credits)));
 }

@@ -21,6 +21,11 @@ The newest version is on the [Releases](https://github.com/kingof9x/white-rabbit
 
 - [`WhiteRabbit-setup.exe`](https://github.com/kingof9x/white-rabbit-framework-matrix/releases/latest/download/WhiteRabbit-setup.exe): installer (starts with Windows, Start menu shortcut)
 - [`WhiteRabbit-portable.zip`](https://github.com/kingof9x/white-rabbit-framework-matrix/releases/latest/download/WhiteRabbit-portable.zip): portable app, nothing is installed. Unzip it anywhere and run `WhiteRabbit.exe`
+- [`WhiteRabbit-bloated-setup.exe`](https://github.com/kingof9x/white-rabbit-framework-matrix/releases/latest/download/WhiteRabbit-bloated-setup.exe): the installer plus two extras, each with its own page below Settings:
+  - **Show Lock**: lock the laptop's own screen (Ctrl+Alt+L) and leave a projector or TV playing. Unlock with your own password or Windows Hello. Based on [Show Lock](https://github.com/kingof9x/show-lock).
+  - **TouchFreeze**: ignore touchpad taps and clicks for a moment after each key press, so your palm can't move the cursor while you type. The idea comes from Ivan Zhakov's [TouchFreeze](https://github.com/macleod-ee/touchfreeze); White Rabbit's version is its own code.
+
+  Install it over the normal installer to switch (or the other way round); your settings stay.
 - [`ledmatrix.uf2`](https://github.com/kingof9x/white-rabbit-framework-matrix/releases/latest/download/ledmatrix.uf2): LED Matrix firmware with the startup animation setting and the extra Game of Life patterns (the app can flash it for you)
 
 Windows 10 or 11 on a Framework Laptop 16. The app is free and open source (MIT).
