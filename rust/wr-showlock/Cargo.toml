@@ -1,0 +1,57 @@
+[package]
+name = "wr-showlock"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Show Lock in White Rabbit (bloated download): lock the laptop screen without blanking the other screens. Based on kingof9x/show-lock."
+
+[features]
+# Everything WhiteRabbitLock.exe (the wr-lockscreen crate) needs: the window toolkit, the camera and AMD's ONNX Runtime. Off by
+# default: White Rabbit's tray app and window use this crate without it (settings, the shortcut,
+# status), and the normal workspace build and tests skip it. The bloated build turns it on.
+lockscreen = ["dep:eframe", "dep:raw-window-handle", "dep:ort", "dep:nokhwa", "dep:image", "dep:windows", "dep:windows-future"]
+
+[dependencies]
+argon2 = { version = "0.5", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_BiometricFramework",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_Urlmon",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Memory",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# WinRT, only for Windows Hello (UserConsentVerifier) and the wallpaper.
+windows = { version = "0.62", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_Graphics_Imaging", "Win32_System_Com", "Win32_System_WinRT"], optional = true }
+windows-future = { version = "0.3", optional = true }
+# The lock screen's native window handle, from eframe.
+raw-window-handle = { version = "0.6", optional = true }
+# Walk-away lock: AMD's ONNX Runtime (loaded from the Ryzen AI install, nothing downloaded or shipped)
+# and the camera.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "vitis", "api-18"], optional = true }
+nokhwa = { version = "0.10", default-features = false, features = ["input-msmf"], optional = true }
+# "jpeg" reads cameras that only give MJPEG.
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+
+[target.'cfg(not(windows))'.dependencies]
+# Lets `--preview` open a window on Linux too (development only).
+eframe = { version = "0.37", default-features = false, features = ["x11"], optional = true }

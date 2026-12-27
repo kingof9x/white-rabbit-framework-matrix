@@ -84,6 +84,10 @@ pub fn run() -> i32 {
         }
     });
 
+    // The bloated download: Show Lock's lock shortcut and TouchFreeze, on their own threads
+    #[cfg(feature = "bloated")]
+    crate::extras::start();
+
     // The layout says which apps go on which panel, and may "pin" a side to a USB location so the left
     // and right panels never swap.
     let source = LayoutSource::locate();

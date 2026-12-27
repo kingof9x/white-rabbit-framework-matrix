@@ -43,7 +43,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_F13,
 };
 use windows_sys::Win32::UI::Shell::{
-    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -84,6 +85,9 @@ const ID_RELOAD: usize = 22;
 const ID_LID: usize = 30;
 const ID_SCREEN_UNUSED: usize = 31;
 const ID_QUIT: usize = 40;
+/// Bloated download: lock the screen with Show Lock
+#[cfg(feature = "bloated")]
+const ID_SHOW_LOCK: usize = 50;
 
 /// The keyboard shortcuts (Ctrl+Alt+Shift + letter); M turns audio reactivity on or off.
 /// Hotkey ids are the index here plus 1: I identify panels, N next app, F freeze, U unfreeze, M music.
@@ -234,6 +238,26 @@ fn update_tray(hwnd: HWND, message: u32) {
     }
 }
 
+/// A notification from the tray icon (title and text), from any thread. Does nothing before the tray
+/// icon exists.
+#[cfg_attr(not(feature = "bloated"), allow(dead_code))]
+pub fn notify(title: &str, text: &str) {
+    let hwnd = WINDOW.load(Ordering::SeqCst) as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+    let mut data = tray_data(hwnd);
+    data.uFlags = NIF_INFO;
+    let (title, text) = (wide(title), wide(text));
+    // szInfoTitle holds 64 UTF-16 units and szInfo 256; the last one stays zero (the struct was zeroed).
+    let n = title.len().min(63);
+    data.szInfoTitle[..n].copy_from_slice(&title[..n]);
+    let n = text.len().min(255);
+    data.szInfo[..n].copy_from_slice(&text[..n]);
+    // SAFETY: the struct is filled in above.
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
+}
+
 /// Opens a file or folder (or starts a program) the way double-clicking it in Explorer would.
 /// Errors are not reported: if Windows can't open it, nothing happens.
 fn open(path: &std::path::Path) {
@@ -300,6 +324,11 @@ fn show_menu(hwnd: HWND) {
         add(MF_STRING, ID_NEXT, "Next app");
         add(MF_STRING | if frozen { MF_CHECKED } else { 0 }, ID_FREEZE, "Freeze app switching");
         add(MF_STRING | if music { MF_CHECKED } else { 0 }, ID_MUSIC, "Audio reactivity");
+        #[cfg(feature = "bloated")]
+        {
+            add(MF_SEPARATOR, 0, "");
+            add(MF_STRING, ID_SHOW_LOCK, &crate::extras::lock_menu_text());
+        }
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING, ID_LHM, "Libre Hardware Monitor");
         add(MF_STRING, ID_FC, "Open Framework Control");
@@ -351,6 +380,8 @@ fn command(hwnd: HWND, id: usize) {
         ID_OPEN => {
             launch::open_window(&["--window"]);
         }
+        #[cfg(feature = "bloated")]
+        ID_SHOW_LOCK => crate::extras::lock_now(),
         ID_MUSIC => toggle_music(shared),
         // Finding these apps (and asking where Libre Hardware Monitor is) is done by the window exe
         ID_LHM => {

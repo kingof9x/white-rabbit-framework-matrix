@@ -31,6 +31,8 @@ pub struct Settings {
     pub tv_effect: bool,
     /// The Battery saving page (`"battery_saving"` in the file); see [`crate::saving`].
     pub saving: crate::saving::Saving,
+    /// TouchFreeze (`"touchfreeze"` in the file; bloated download only); see [`crate::touchfreeze`].
+    pub touchfreeze: crate::touchfreeze::Settings,
 }
 
 impl Default for Settings {
@@ -44,6 +46,7 @@ impl Default for Settings {
             shortcuts_off: vec![],
             tv_effect: true,
             saving: crate::saving::Saving::default(),
+            touchfreeze: crate::touchfreeze::Settings::default(),
         }
     }
 }
@@ -92,6 +95,9 @@ impl Settings {
         }
         if let Some(v) = map.get(crate::saving::KEY) {
             s.saving = crate::saving::Saving::from_value(v);
+        }
+        if let Some(v) = map.get(crate::touchfreeze::KEY) {
+            s.touchfreeze = crate::touchfreeze::Settings::from_value(v);
         }
         if let Some(Value::Object(sc)) = map.get("shortcuts") {
             // The file stores `"shortcuts": {"m": false, ...}` (true = on). A letter is off only when

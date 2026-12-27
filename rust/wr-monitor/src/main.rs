@@ -104,6 +104,9 @@ mod background;
 /// Windows performance counters (PDH): all disks' bytes and each GPU's memory use.
 #[cfg(windows)]
 mod counters;
+/// The bloated download's extras: Show Lock and TouchFreeze.
+#[cfg(all(windows, feature = "bloated"))]
+mod extras;
 /// GPU load and names.
 #[cfg(windows)]
 mod gpu;

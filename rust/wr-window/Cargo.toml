@@ -10,12 +10,18 @@ description = "White Rabbit's window, in Rust (WhiteRabbitWindow.exe): the pages
 name = "WhiteRabbitWindow"
 path = "src/main.rs"
 
+[features]
+# The bloated download: adds the Show Lock and TouchFreeze pages below Settings
+bloated = ["dep:wr-showlock"]
+
 [dependencies]
 # The RGB keyboard and macropad pages
 wr-keyboard = { version = "0.1.0", path = "../wr-keyboard" }
 wr-core = { path = "../wr-core" }
 wr-panel = { path = "../wr-panel" }
 wr-music = { path = "../wr-music" }
+# Show Lock's settings (bloated download only); not its lock screen
+wr-showlock = { path = "../wr-showlock", optional = true }
 slint = { version = "1.18", default-features = false, features = [
     "std",
     "compat-1-2",

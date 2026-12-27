@@ -276,11 +276,65 @@ jobs:
           Compress-Archive -Path dist\WhiteRabbit\* -DestinationPath dist\WhiteRabbit-portable.zip -Force
           Get-Item dist\WhiteRabbit-setup.exe, dist\WhiteRabbit-portable.zip, dist\WhiteRabbit\*.exe | Format-Table Name, Length
 
+      # The bloated download: the same app plus Show Lock and TouchFreeze (Cargo feature "bloated"), and
+      # WhiteRabbitLock.exe (Show Lock's lock screen). Built after the normal one, which is already packed
+      # into its installer and zip above, so the rebuilt exes can't end up in those.
+      - name: Build the bloated app (Show Lock and TouchFreeze)
+        working-directory: rust
+        run: cargo build --release -p wr-monitor -p wr-window -p wr-lockscreen --features wr-monitor/bloated,wr-window/bloated
+
+      - name: Put the bloated app together
+        shell: pwsh
+        run: |
+          $app = "dist\WhiteRabbit-bloated"
+          Copy-Item -Recurse dist\WhiteRabbit $app
+          Copy-Item -Force rust\target\release\WhiteRabbit.exe, rust\target\release\WhiteRabbitWindow.exe, rust\target\release\WhiteRabbitLock.exe $app
+          Get-ChildItem $app\*.exe | Format-Table Name, Length
+
+      - name: Smoke test the bloated window (opens every page, Show Lock and TouchFreeze too)
+        shell: pwsh
+        run: |
+          $env:WHITE_RABBIT_SMOKE_TEST = "1"
+          $env:APPDATA = "$PWD\smoke-bloated"
+          $env:LOCALAPPDATA = "$PWD\smoke-bloated"
+          $log = "smoke-bloated\WhiteRabbit\WhiteRabbit-window.log"
+          $p = Start-Process -FilePath dist\WhiteRabbit-bloated\WhiteRabbitWindow.exe -ArgumentList "--window" -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "The bloated window did not exit" }
+          Get-Content $log -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "The bloated window exited with $($p.ExitCode)" }
+          if (Select-String -Path $log -Pattern "The window stopped" -Quiet) { throw "The bloated window crashed" }
+          foreach ($page in @("settings", "showlock", "touchfreeze")) {
+            if (-not (Select-String -Path $log -Pattern "Smoke test: page $page shown" -Quiet)) { throw "The bloated window didn't show the $page page" }
+          }
+          if (-not (Select-String -Path $log -Pattern "Smoke test: done" -Quiet)) { throw "The bloated window didn't finish the smoke test" }
+
+      - name: Build the bloated installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DBloated "/DAppVersion=${{ steps.version.outputs.version }}" "/DAppVersionNumbers=${{ steps.version.outputs.numbers }}" installer\white_rabbit.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          foreach ($exe in @("dist\WhiteRabbit-bloated-setup.exe", "dist\WhiteRabbit-bloated\WhiteRabbit.exe", "dist\WhiteRabbit-bloated\WhiteRabbitWindow.exe", "dist\WhiteRabbit-bloated\WhiteRabbitLock.exe")) {
+            $info = (Get-Item $exe).VersionInfo
+            $info | Format-List FileName, FileVersion, ProductVersion, CompanyName, FileDescription, ProductName
+            if (-not $info.CompanyName -or $info.FileVersion -match '^0\.0\.0') { throw "$exe has blank file details" }
+            if ("$($info.ProductVersion)".Trim() -ne "${{ steps.version.outputs.version }}") { throw "$exe has version $($info.ProductVersion)" }
+          }
+          Get-Item dist\WhiteRabbit-bloated-setup.exe | Format-Table Name, Length
+
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
           name: WhiteRabbit-setup.exe
           path: dist/WhiteRabbit-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the bloated installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: WhiteRabbit-bloated-setup.exe
+          path: dist/WhiteRabbit-bloated-setup.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -330,6 +384,7 @@ jobs:
           body: |
             - `WhiteRabbit-setup.exe`: installer (starts with Windows, Start menu shortcut)
             - `WhiteRabbit-portable.zip`: portable app, nothing is installed. Unzip it anywhere and run `WhiteRabbit.exe`
+            - `WhiteRabbit-bloated-setup.exe`: the installer plus two extras, Show Lock (lock the laptop screen without blanking a projector) and TouchFreeze (ignore touchpad taps while typing). Install it over the normal one to switch; your settings stay
             - `ledmatrix.uf2`: LED Matrix firmware with the startup animation setting and the extra Game of Life patterns (the app's Firmware page can flash it too)
 
             The whole app is now written in Rust: no Python inside, a fraction of the memory, and nothing for antivirus scanners to mistake for a packed Python program.
@@ -339,6 +394,7 @@ jobs:
           files: |
             dist/WhiteRabbit-setup.exe
             dist/WhiteRabbit-portable.zip
+            dist/WhiteRabbit-bloated-setup.exe
             dist/ledmatrix.uf2
 
   build-passed:

@@ -2,6 +2,9 @@
 ; Build after the Windows build has put the app together in dist\WhiteRabbit\ (.github/workflows/windows.yml):
 ;   iscc /DAppVersion=0.1.0 installer\white_rabbit.iss
 ; Output: dist\WhiteRabbit-setup.exe (same name in every release, so download links keep working)
+; With /DBloated: dist\WhiteRabbit-bloated-setup.exe from dist\WhiteRabbit-bloated\, the same app plus Show Lock
+; and TouchFreeze (WhiteRabbitLock.exe). Both are the same installed app (same AppId), so installing one
+; over the other switches between them and keeps the settings.
 ;
 ; The installed app is all Rust (rust/): WhiteRabbit.exe is the monitor and tray icon, and WhiteRabbitWindow.exe
 ; the settings window it opens. It also drives the RGB keyboard and macropad, and offers to remove the old
@@ -14,6 +17,14 @@
 ; The numbers-only version for the installer's file details (Windows needs e.g. 1.1.0, not 1.1.0-beta)
 #ifndef AppVersionNumbers
   #define AppVersionNumbers "0.0.0"
+#endif
+
+#ifdef Bloated
+  #define SourceDir "..\dist\WhiteRabbit-bloated"
+  #define SetupName "WhiteRabbit-bloated-setup"
+#else
+  #define SourceDir "..\dist\WhiteRabbit"
+  #define SetupName "WhiteRabbit-setup"
 #endif
 
 [Setup]
@@ -32,7 +43,7 @@ VersionInfoProductTextVersion={#AppVersion}
 VersionInfoCompany=kingof9x
 VersionInfoDescription=White Rabbit - Framework 16 LED Control installer
 VersionInfoProductName=White Rabbit - Framework 16 LED Control
-VersionInfoOriginalFileName=WhiteRabbit-setup.exe
+VersionInfoOriginalFileName={#SetupName}.exe
 DefaultDirName={localappdata}\Programs\WhiteRabbit
 DefaultGroupName=White Rabbit
 DisableProgramGroupPage=yes
@@ -40,7 +51,7 @@ DisableDirPage=yes
 ; Per-user install, no admin prompt
 PrivilegesRequired=lowest
 OutputDir=..\dist
-OutputBaseFilename=WhiteRabbit-setup
+OutputBaseFilename={#SetupName}
 SetupIconFile=..\res\WhiteRabbit.ico
 UninstallDisplayIcon={app}\WhiteRabbit.exe
 UninstallDisplayName=White Rabbit - Framework 16 LED Control
@@ -54,7 +65,7 @@ CloseApplications=yes
 AppMutex=WhiteRabbit_single_instance,WhiteRabbit_window
 
 [Files]
-Source: "..\dist\WhiteRabbit\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
 ; The Start menu shortcuts from before the app was called White Rabbit - Framework 16 LED Control
@@ -62,6 +73,10 @@ Type: files; Name: "{group}\White Rabbit.lnk"
 Type: files; Name: "{group}\Uninstall White Rabbit.lnk"
 ; What the Python window (1.4 and before) left behind; the Rust app doesn't use any of it
 Type: filesandordirs; Name: "{app}\_internal"
+#ifndef Bloated
+; Switching from the bloated download back to the normal one: Show Lock's lock screen goes
+Type: files; Name: "{app}\WhiteRabbitLock.exe"
+#endif
 
 [Icons]
 Name: "{group}\White Rabbit - Framework 16 LED Control"; Filename: "{app}\WhiteRabbit.exe"

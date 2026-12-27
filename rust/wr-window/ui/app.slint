@@ -28,8 +28,10 @@ import { KbMacropadPage } from "keyboard/macropad.slint";
 import { KbSetupPage } from "keyboard/setup.slint";
 import { Hardware, HwRow } from "pages/hardware.slint";
 import { PowerPage, PowerView } from "pages/power.slint";
+import { ShowLockPage, ShowLockView } from "pages/showlock.slint";
+import { TouchFreezePage, TouchFreezeView } from "pages/touchfreeze.slint";
 
-export { PowerPage, Hardware, HwRow, Kb, DeviceRow, Legend, EffectItem, EffectGroup, AudioLookItem, Theme, App, PanelRow, EditorPage, AppRow, PanelEdit, Field, MusicPage, StartupPage, EffectsPage, GamesPage, MathPage, DrawPage, FirmwarePage, UpdatesPage, ShortcutsPage, ShortcutRow, AboutPage, Credit }
+export { ShowLockPage, TouchFreezePage, PowerPage, Hardware, HwRow, Kb, DeviceRow, Legend, EffectItem, EffectGroup, AudioLookItem, Theme, App, PanelRow, EditorPage, AppRow, PanelEdit, Field, MusicPage, StartupPage, EffectsPage, GamesPage, MathPage, DrawPage, FirmwarePage, UpdatesPage, ShortcutsPage, ShortcutRow, AboutPage, Credit }
 
 component NavItem inherits Rectangle {
     in property <image> icon;
@@ -116,6 +118,10 @@ export component AppWindow inherits Window {
         { key: "macropad", label: "Macropad", icon: @image-url("icons/grid.svg") },
         { key: "-", label: "", icon: @image-url("") },
         { key: "settings", label: "Settings", icon: @image-url("icons/settings.svg") },
+        // The bloated build's extras: only there when App.bloated
+        { key: "-", label: "Extras", icon: @image-url("") },
+        { key: "showlock", label: "Show Lock", icon: @image-url("icons/lock_closed.svg") },
+        { key: "touchfreeze", label: "TouchFreeze", icon: @image-url("icons/tap_single.svg") },
     ];
 
     // Which hardware is plugged in: the pages for hardware that isn't are hidden
@@ -132,6 +138,7 @@ export component AppWindow inherits Window {
     function shown(key: string, label: string) -> bool {
         if key == "-" && label == "LED Matrix" { return has-panels; }
         if key == "-" && label == "Keyboard & macropad" { return has-keyboard; }
+        if (key == "-" && label == "Extras") || key == "showlock" || key == "touchfreeze" { return App.bloated; }
         if led-page(key) { return has-panels; }
         if key == "macropad" { return has-keyboard && has-macropad; }
         if kb-page(key) { return has-keyboard; }
@@ -147,7 +154,8 @@ export component AppWindow inherits Window {
             : p == "effects" ? "Plug animation" : p == "messages" ? "Display messages" : p == "transitions" ? "App transition effects" : p == "startup" ? "Startup animation" : p == "firmware" ? "Firmware"
             : p == "shortcuts" ? "Keyboard shortcuts" : p == "about" ? "About White Rabbit"
             : p == "lighting" ? "Lighting" : p == "kbaudio" ? "Audio show" : p == "keys" ? "Key mapping" : p == "macropad" ? "Macropad"
-            : p == "kbsetup" ? "Keyboard & macropad" : p == "power" ? "Battery saving" : "";
+            : p == "kbsetup" ? "Keyboard & macropad" : p == "power" ? "Battery saving"
+            : p == "showlock" ? "Show Lock" : p == "touchfreeze" ? "TouchFreeze" : "";
     }
     // Pages that fill the window themselves, instead of scrolling
     function full-page(p: string) -> bool {
@@ -295,6 +303,8 @@ export component AppWindow inherits Window {
                     if App.page == "firmware": FirmwareView { }
                     if App.page == "shortcuts": ShortcutsView { }
                     if App.page == "power": PowerView { }
+                    if App.page == "showlock": ShowLockView { }
+                    if App.page == "touchfreeze": TouchFreezeView { }
                     if App.page == "about": AboutView { }
                     if App.page == "startup": StartupView { }
                     if App.page == "effects": EffectsView { }

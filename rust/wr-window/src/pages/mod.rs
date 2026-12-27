@@ -9,6 +9,8 @@
 pub mod about;
 pub mod draw;
 pub mod effects;
+#[cfg(feature = "bloated")]
+pub mod extras;
 pub mod firmware;
 pub mod games;
 pub mod math;
@@ -39,4 +41,6 @@ pub fn wire(ctx: &Rc<Ctx>, app: &AppWindow) {
     power::wire(ctx, app);
     about::wire(ctx, app);
     updates::wire(ctx, app);
+    #[cfg(feature = "bloated")]
+    extras::wire(ctx, app);
 }

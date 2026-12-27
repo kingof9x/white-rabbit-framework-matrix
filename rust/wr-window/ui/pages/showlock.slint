@@ -1,0 +1,194 @@
+// Show Lock (bloated build only): locks the laptop's own screen without blanking the other screens,
+// so a show or presentation keeps playing. The settings are saved in settings.json; the monitor
+// (WhiteRabbit.exe) listens for the shortcut and shows the lock screen.
+import { Theme } from "../theme.slint";
+import { Card, Group, SectionTitle, Hint, Status, Switch, CheckBox, SyncedComboBox, AccentButton, Button } from "../widgets.slint";
+import { LineEdit } from "std-widgets.slint";
+
+export global ShowLockPage {
+    // The shortcut works and the lock screen can be shown
+    in-out property <bool> enabled: true;
+    in property <bool> has-password;
+    // Windows Hello (fingerprint, face or PIN) as well as the password
+    in-out property <bool> hello: true;
+    in property <string> hello-status;
+    // What the laptop screen shows while locked (index into background-choices)
+    in-out property <int> background-index: 0;
+    in property <[string]> background-choices: [
+        "The screen, blurred and still moving",
+        "A blurred still picture (uses less power)",
+        "Your desktop wallpaper only",
+        "The screen, sharp (anyone can read it)",
+    ];
+    in-out property <int> prompt-index: 1;
+    in property <[string]> prompt-choices: ["After 10 seconds", "After 30 seconds", "After 1 minute", "After 2 minutes", "After 5 minutes"];
+    // The shortcut: modifier keys and the letter or number
+    in-out property <bool> ctrl: true;
+    in-out property <bool> alt: true;
+    in-out property <bool> shift;
+    in-out property <bool> win;
+    in-out property <int> key-index: 11;
+    in property <[string]> keys: ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    in property <string> shortcut: "Ctrl+Alt+L";
+    in property <string> shortcut-error;
+    // Walk-away lock: the camera checks for a person about once a second
+    in-out property <bool> away: false;
+    in-out property <int> away-index: 1;
+    in property <[string]> away-choices: ["After 15 seconds", "After 30 seconds", "After 1 minute", "After 2 minutes", "After 5 minutes"];
+    in property <string> away-status;
+    in property <string> password-status;
+    in property <bool> password-error;
+    in property <string> status;
+    // A setting changed: its settings.json key and new value (bools as 0/1)
+    callback changed(string, int);
+    callback set-password(string, string);
+    callback lock-now();
+}
+
+export component ShowLockView inherits VerticalLayout {
+    spacing: 4px;
+    Hint {
+        text: "Locks the laptop's own screen and leaves your other screens playing, so a show or presentation on a projector or TV keeps going. Clicks and touches on the other screens are ignored until you unlock.";
+    }
+    Rectangle { height: 8px; }
+    Card {
+        icon: @image-url("../icons/lock_closed.svg");
+        title: "Show Lock";
+        help: ShowLockPage.enabled ? "On: press " + ShowLockPage.shortcut + " to lock. Also in the tray menu." : "Off: the shortcut does nothing.";
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: end;
+            AccentButton {
+                text: "Lock now";
+                enabled: ShowLockPage.enabled && ShowLockPage.has-password;
+                clicked => { ShowLockPage.lock-now(); }
+            }
+            VerticalLayout {
+                alignment: center;
+                Switch {
+                    checked <=> ShowLockPage.enabled;
+                    toggled(on) => { ShowLockPage.changed("showlock_enabled", on ? 1 : 0); }
+                }
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Unlocking"; }
+    Group {
+        title: ShowLockPage.has-password ? "Password (set)" : "Password";
+        help: ShowLockPage.has-password
+            ? "A password is set. It is never shown here, so these boxes start empty: fill them in only to change it."
+            : "Choose the password that unlocks the lock screen. It is separate from your Windows password. At least 4 characters.";
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            pw1 := LineEdit { width: 230px; input-type: password; placeholder-text: ShowLockPage.has-password ? "New password" : "Password"; }
+            pw2 := LineEdit { width: 230px; input-type: password; placeholder-text: "Type it again"; }
+            Button {
+                text: ShowLockPage.has-password ? "Change password" : "Set password";
+                enabled: pw1.text != "";
+                clicked => {
+                    ShowLockPage.set-password(pw1.text, pw2.text);
+                    pw1.text = "";
+                    pw2.text = "";
+                }
+            }
+        }
+        if ShowLockPage.password-status != "": Text {
+            text: ShowLockPage.password-status;
+            color: ShowLockPage.password-error ? Theme.error : Theme.text2;
+            font-size: Theme.caption;
+            wrap: word-wrap;
+        }
+    }
+    Card {
+        icon: @image-url("../icons/fingerprint.svg");
+        title: "Also unlock with Windows Hello";
+        help: ShowLockPage.hello-status != "" ? ShowLockPage.hello-status : "Your fingerprint, face or Windows PIN, as well as the password.";
+        Switch {
+            checked <=> ShowLockPage.hello;
+            toggled(on) => { ShowLockPage.changed("showlock_hello", on ? 1 : 0); }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "While locked"; }
+    Card {
+        icon: @image-url("../icons/image.svg");
+        title: "The laptop screen shows";
+        help: "Your other screens always keep showing what they were showing.";
+        SyncedComboBox {
+            width: 300px;
+            model: ShowLockPage.background-choices;
+            index: ShowLockPage.background-index;
+            selected => {
+                ShowLockPage.background-index = self.current-index;
+                ShowLockPage.changed("showlock_background", self.current-index);
+            }
+        }
+    }
+    Card {
+        icon: @image-url("../icons/password.svg");
+        title: "Hide the password box";
+        help: "Any key or mouse movement shows the password box; it hides again when nobody types.";
+        SyncedComboBox {
+            width: 190px;
+            model: ShowLockPage.prompt-choices;
+            index: ShowLockPage.prompt-index;
+            selected => {
+                ShowLockPage.prompt-index = self.current-index;
+                ShowLockPage.changed("showlock_prompt", self.current-index);
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Shortcut"; }
+    Group {
+        title: "Lock with";
+        help: ShowLockPage.shortcut-error != "" ? ShowLockPage.shortcut-error : "Press " + ShowLockPage.shortcut + " to lock. Pick at least two of Ctrl, Alt, Shift and Win.";
+        HorizontalLayout {
+            spacing: 16px;
+            alignment: start;
+            CheckBox { text: "Ctrl"; checked <=> ShowLockPage.ctrl; toggled(on) => { ShowLockPage.changed("showlock_ctrl", on ? 1 : 0); } }
+            CheckBox { text: "Alt"; checked <=> ShowLockPage.alt; toggled(on) => { ShowLockPage.changed("showlock_alt", on ? 1 : 0); } }
+            CheckBox { text: "Shift"; checked <=> ShowLockPage.shift; toggled(on) => { ShowLockPage.changed("showlock_shift", on ? 1 : 0); } }
+            CheckBox { text: "Win"; checked <=> ShowLockPage.win; toggled(on) => { ShowLockPage.changed("showlock_win", on ? 1 : 0); } }
+            Text { text: "+"; color: Theme.text2; vertical-alignment: center; }
+            SyncedComboBox {
+                width: 80px;
+                model: ShowLockPage.keys;
+                index: ShowLockPage.key-index;
+                selected => {
+                    ShowLockPage.key-index = self.current-index;
+                    ShowLockPage.changed("showlock_key", self.current-index);
+                }
+            }
+        }
+    }
+    Rectangle { height: 14px; }
+    SectionTitle { text: "Walk-away lock"; }
+    Card {
+        icon: @image-url("../icons/camera.svg");
+        title: "Lock when I walk away";
+        help: "Uses the camera. About once a second the picture is checked for a person on the laptop's AI chip (NPU), then thrown away: nothing is saved or sent. If it can't tell (camera covered, dark or busy) it never locks, and it never unlocks.";
+        Switch {
+            checked <=> ShowLockPage.away;
+            toggled(on) => { ShowLockPage.changed("showlock_away", on ? 1 : 0); }
+        }
+    }
+    if ShowLockPage.away: Card {
+        icon: @image-url("../icons/timer.svg");
+        title: "Lock when nobody is seen";
+        help: "And no key, mouse or touchpad is used for that long.";
+        SyncedComboBox {
+            width: 190px;
+            model: ShowLockPage.away-choices;
+            index: ShowLockPage.away-index;
+            selected => {
+                ShowLockPage.away-index = self.current-index;
+                ShowLockPage.changed("showlock_away_after", self.current-index);
+            }
+        }
+    }
+    if ShowLockPage.away && ShowLockPage.away-status != "": Status { text: ShowLockPage.away-status; }
+    if ShowLockPage.status != "": Status { text: ShowLockPage.status; }
+}
