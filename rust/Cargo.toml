@@ -5,9 +5,10 @@
 #   wr-monitor  the Windows program: panels, tray menu, lid and sleep, keyboard shortcuts
 #   wr-window   the window (WhiteRabbitWindow.exe): every page of the app, built with Slint
 #   wr-keyboard the RGB keyboard and macropad: protocol, effects, the devices, the lighting engine, the picture
-#   wr-showlock Show Lock (bloated download only): the lock shortcut and WhiteRabbitLock.exe, the lock screen
+#   wr-showlock Show Lock (bloated download only): settings, the lock shortcut, the lock screen code
+#   wr-lockscreen WhiteRabbitLock.exe, Show Lock's lock screen (bloated download only)
 [workspace]
-members = ["wr-core", "wr-panel", "wr-monitor", "wr-music", "wr-window", "wr-keyboard", "wr-showlock"]
+members = ["wr-core", "wr-panel", "wr-monitor", "wr-music", "wr-window", "wr-keyboard", "wr-showlock", "wr-lockscreen"]
 resolver = "2"
 
 [workspace.package]

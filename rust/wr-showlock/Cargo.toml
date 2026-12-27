@@ -6,14 +6,8 @@ license.workspace = true
 publish = false
 description = "Show Lock in White Rabbit (bloated download): lock the laptop screen without blanking the other screens. Based on kingof9x/show-lock."
 
-# The lock screen and the walk-away camera watcher (started by WhiteRabbit.exe)
-[[bin]]
-name = "WhiteRabbitLock"
-path = "src/bin/WhiteRabbitLock.rs"
-required-features = ["lockscreen"]
-
 [features]
-# Everything WhiteRabbitLock.exe needs: the window toolkit, the camera and AMD's ONNX Runtime. Off by
+# Everything WhiteRabbitLock.exe (the wr-lockscreen crate) needs: the window toolkit, the camera and AMD's ONNX Runtime. Off by
 # default: White Rabbit's tray app and window use this crate without it (settings, the shortcut,
 # status), and the normal workspace build and tests skip it. The bloated build turns it on.
 lockscreen = ["dep:eframe", "dep:raw-window-handle", "dep:ort", "dep:nokhwa", "dep:image", "dep:windows", "dep:windows-future"]
@@ -61,6 +55,3 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 [target.'cfg(not(windows))'.dependencies]
 # Lets `--preview` open a window on Linux too (development only).
 eframe = { version = "0.37", default-features = false, features = ["x11"], optional = true }
-
-[build-dependencies]
-winresource = "=0.1.19"

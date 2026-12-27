@@ -1,0 +1,19 @@
+[package]
+name = "wr-lockscreen"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "WhiteRabbitLock.exe: Show Lock's lock screen and walk-away camera watcher (bloated download only)"
+
+# Its own crate (not a program inside wr-showlock) so the exe's icon and file details are linked into
+# this exe only, not into WhiteRabbit.exe and WhiteRabbitWindow.exe, which use wr-showlock too.
+[[bin]]
+name = "WhiteRabbitLock"
+path = "src/main.rs"
+
+[dependencies]
+wr-showlock = { path = "../wr-showlock", features = ["lockscreen"] }
+
+[build-dependencies]
+winresource = "=0.1.19"

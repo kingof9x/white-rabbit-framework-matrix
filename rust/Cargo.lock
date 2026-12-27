@@ -6912,6 +6912,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wr-lockscreen"
+version = "0.0.0"
+dependencies = [
+ "winresource",
+ "wr-showlock",
+]
+
+[[package]]
 name = "wr-monitor"
 version = "0.0.0"
 dependencies = [
@@ -6970,7 +6978,6 @@ dependencies = [
  "windows 0.62.2",
  "windows-future 0.3.2",
  "windows-sys 0.61.2",
- "winresource",
 ]
 
 [[package]]

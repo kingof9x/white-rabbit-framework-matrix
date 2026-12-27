@@ -281,7 +281,7 @@ jobs:
       # into its installer and zip above, so the rebuilt exes can't end up in those.
       - name: Build the bloated app (Show Lock and TouchFreeze)
         working-directory: rust
-        run: cargo build --release -p wr-monitor -p wr-window -p wr-showlock --features wr-monitor/bloated,wr-window/bloated,wr-showlock/lockscreen
+        run: cargo build --release -p wr-monitor -p wr-window -p wr-lockscreen --features wr-monitor/bloated,wr-window/bloated
 
       - name: Put the bloated app together
         shell: pwsh

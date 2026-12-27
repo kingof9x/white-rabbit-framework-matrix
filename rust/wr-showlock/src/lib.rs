@@ -4,7 +4,7 @@
 //! - White Rabbit's tray app (WhiteRabbit.exe) runs [`win::background`] on a thread: the shortcut,
 //!   starting the lock screen and watching it.
 //! - White Rabbit's window (WhiteRabbitWindow.exe) edits [`config::Config`] on its Show Lock page.
-//! - `WhiteRabbitLock.exe` (this crate's program, `lockscreen` feature) is the lock screen itself
+//! - `WhiteRabbitLock.exe` (the wr-lockscreen crate, with this crate's `lockscreen` feature) is the lock screen itself
 //!   (`--overlay`), the walk-away camera watcher (`--away`) and a preview (`--preview`).
 
 pub mod away;
